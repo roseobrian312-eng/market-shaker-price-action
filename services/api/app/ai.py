@@ -48,10 +48,13 @@ class AIReviewer:
             for image in images or []:
                 content.append({"type":"input_image","image_url":image,"detail":"high"})
             payload={"model":settings.openai_model,"store":False,"instructions":INSTRUCTIONS,
-                     "input":[{"role":"user","content":content}],"max_output_tokens":1000,
+                     "input":[{"role":"user","content":content}],"max_output_tokens":2500,
                      "text":{"format":{"type":"json_schema","name":"price_action_review","strict":True,"schema":SCHEMA}}}
+            # Reasoning tokens count toward the output limit. Luna uses a bounded low-effort review.
+            if settings.openai_model.startswith("gpt-6"):
+                payload["reasoning"]={"effort":"low"}
             try:
-                async with httpx.AsyncClient(timeout=45) as client:
+                async with httpx.AsyncClient(timeout=60) as client:
                     r=await client.post("https://api.openai.com/v1/responses",json=payload,
                         headers={"Authorization":f"Bearer {settings.openai_api_key}"})
                     r.raise_for_status()
