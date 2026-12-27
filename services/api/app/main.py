@@ -32,7 +32,7 @@ async def candles(
     count: int = Query(300, ge=50, le=500),
 ):
     try:
-        data = await get_candles(symbol, timeframe, count, settings.deriv_app_id)
+        data = await get_candles(symbol, timeframe, count)
         return {"symbol": symbol, "timeframe": timeframe, "candles": data}
     except (MarketDataError, ValueError) as exc:
         raise HTTPException(status_code=503 if isinstance(exc, MarketDataError) else 400, detail=str(exc)) from exc
