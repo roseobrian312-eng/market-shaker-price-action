@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     openai_model: str="gpt-6-luna"
     ai_auto_enabled: bool=False
     ai_daily_limit: int=20
+    ai_diagnostic_id: str=""
     analysis_access_code: str=""
     model_config=SettingsConfigDict(env_file=".env",extra="ignore")
 
