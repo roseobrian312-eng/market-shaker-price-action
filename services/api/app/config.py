@@ -5,7 +5,7 @@ class Settings(BaseSettings):
     database_path: str="data/journal.sqlite3"
     monitor_enabled: bool=True
     openai_api_key: str=""
-    openai_model: str="gpt-4.1-mini"
+    openai_model: str="gpt-6-luna"
     ai_auto_enabled: bool=False
     ai_daily_limit: int=20
     analysis_access_code: str=""
