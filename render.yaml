@@ -26,7 +26,7 @@ services:
       - key: MONITOR_ENABLED
         value: "true"
       - key: AI_AUTO_ENABLED
-        value: "false"
+        value: "true"
       - key: AI_DAILY_LIMIT
         value: "20"
       - key: OPENAI_MODEL
