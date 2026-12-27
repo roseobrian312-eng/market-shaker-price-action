@@ -30,5 +30,5 @@ services:
       - key: AI_DAILY_LIMIT
         value: "20"
       - key: OPENAI_MODEL
-        value: gpt-4.1-mini
+        value: gpt-6-luna
     # Set OPENAI_API_KEY and ANALYSIS_ACCESS_CODE privately in Render after deployment.
