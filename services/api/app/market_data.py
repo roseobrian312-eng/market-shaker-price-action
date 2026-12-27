@@ -4,7 +4,8 @@ from typing import Any
 
 import websockets
 
-DERIV_WS = "wss://ws.derivws.com/websockets/v3"
+# Deriv's documented unauthenticated public market-data endpoint.
+DERIV_WS = "wss://api.derivws.com/trading/v1/options/ws/public"
 
 TIMEFRAMES: dict[str, int] = {
     "M15": 900,
@@ -14,7 +15,7 @@ TIMEFRAMES: dict[str, int] = {
     "D1": 86400,
 }
 
-# Deriv symbol codes for the initial requested synthetic indices.
+# Verify these instrument codes against active_symbols before production use.
 SYMBOLS = {
     "V10": "R_10",
     "V10 1S": "1HZ10V",
@@ -26,22 +27,19 @@ SYMBOLS = {
 class MarketDataError(RuntimeError):
     pass
 
-async def _request(payload: dict[str, Any], app_id: str) -> dict[str, Any]:
-    uri = f"{DERIV_WS}?app_id={app_id}"
+async def _request(payload: dict[str, Any]) -> dict[str, Any]:
     try:
-        async with websockets.connect(uri, open_timeout=12, close_timeout=5) as ws:
+        async with websockets.connect(DERIV_WS, open_timeout=12, close_timeout=5) as ws:
             await ws.send(json.dumps(payload))
             raw = await asyncio.wait_for(ws.recv(), timeout=20)
             response = json.loads(raw)
     except Exception as exc:
-        raise MarketDataError(f"Deriv market-data connection failed: {exc}") from exc
+        raise MarketDataError(f"Deriv public market-data connection failed: {exc}") from exc
     if response.get("error"):
         raise MarketDataError(response["error"].get("message", "Deriv returned an error"))
     return response
 
-async def get_candles(symbol_key: str, timeframe: str, count: int, app_id: str) -> list[dict[str, float | int]]:
-    if not app_id:
-        raise MarketDataError("DERIV_APP_ID is not configured on the API server.")
+async def get_candles(symbol_key: str, timeframe: str, count: int) -> list[dict[str, float | int]]:
     if symbol_key not in SYMBOLS:
         raise ValueError(f"Unsupported symbol. Choose one of: {', '.join(SYMBOLS)}")
     if timeframe not in TIMEFRAMES:
@@ -53,7 +51,7 @@ async def get_candles(symbol_key: str, timeframe: str, count: int, app_id: str) 
         "end": "latest",
         "granularity": TIMEFRAMES[timeframe],
         "style": "candles",
-    }, app_id)
+    })
     candles = response.get("candles")
     if not isinstance(candles, list):
         raise MarketDataError("Deriv did not return candle history.")
