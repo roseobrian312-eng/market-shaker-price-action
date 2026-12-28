@@ -73,17 +73,20 @@ function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan}:{data:Workspace
     s.applyOptions({priceFormat:{type:"price",precision,minMove:step&&step>0?step:0.0001},
       autoscaleInfoProvider:((original)=>{
         const base=original(); if(!base?.priceRange||!activePlan||!fitPlan)return base;
-        const values=[activePlan.entry,activePlan.stop_loss,activePlan.targets[0]?.price].filter((x):x is number=>typeof x==="number");
+        const values=[activePlan.entry,activePlan.stop_loss,...activePlan.targets.map(t=>t.price)];
         return {...base,priceRange:{minValue:Math.min(base.priceRange.minValue,...values),maxValue:Math.max(base.priceRange.maxValue,...values)}};
       }) as AutoscaleInfoProvider});
     if(valid){
       const shown=new Set(zones.map(z=>z.id));
-      for(const z of map.major)if(!shown.has(z.id)){
+      const planPrices=activePlan?[activePlan.entry,activePlan.stop_loss,...activePlan.targets.map(t=>t.price)]:[];
+      const samePrice=(price:number)=>planPrices.some(p=>Math.abs(price-p)<=Math.max(step||0.0001, Math.abs(price)*1e-9));
+      for(const z of map.major)if(!shown.has(z.id)&&!samePrice(z.level)){
         lines.current.push(s.createPriceLine({price:z.level,color:"#a79ad5",lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:z.frame+" "+(z.side==="buy"?"SUPPORT":"RESISTANCE")}));
       }
       for(const z of zones){
         if(activePlan?.side===z.side)continue;
         const price=z.side==="buy"?z.lower:z.upper;
+        if(samePrice(price))continue;
         lines.current.push(s.createPriceLine({price,color:zoneColor(z.side),lineWidth:1,lineStyle:LineStyle.Dotted,axisLabelVisible:true,title:(z.side==="buy"?"BUY":"SELL")+" INVALIDATION"}));
       }
       if(activePlan){
