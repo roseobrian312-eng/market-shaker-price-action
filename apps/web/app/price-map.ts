@@ -1,6 +1,6 @@
 import type { ISeriesApi, ISeriesPrimitive, IPrimitivePaneView, IPrimitivePaneRenderer, SeriesAttachedParameter, Time } from "lightweight-charts";
 
-export type PricePlan = {side:"buy"|"sell";model:string;source_frame:string;entry:number;stop_loss:number;invalidation:number;targets:{price:number;frame:string;at:number}[];rr:number;status:"watch"|"reaction"|"trigger_observed";trigger_at:number|null;reaction_at:number|null};
+export type PricePlan = {side:"buy"|"sell";model:string;source_frame:string;entry:number;stop_loss:number;invalidation:number;targets:{price:number;frame:string;at:number;r?:number}[];rr:number;objective?:{price:number;frame:string;max_r:number;capped:boolean};status:"watch"|"reaction"|"trigger_observed";trigger_at:number|null;reaction_at:number|null};
 export const modelName=(kind?:string)=>({invalidation_point:"Invalidation point",new_invalidation:"New invalidation",hidden_invalidation:"Hidden invalidation",break_retest:"Break & retest",structure_retest:"Structure retest",reaction:"Structure retest",retest:"Break & retest"} as Record<string,string>)[kind||""]||"Structure watch";
 export type Zone = {id:string;side:"buy"|"sell";frame:string;lower:number;upper:number;level:number;at:number;touches:number;kind?:string;plan?:PricePlan|null};
 export type ChartMap = {version:number;symbol:string;as_of:number;reference:number|null;source:"ai"|"structure";review_at:number|null;focus:"buy"|"sell"|"both"|"wait";buy:Zone|null;sell:Zone|null;major:Zone[];signature:string};
@@ -35,7 +35,7 @@ class ZoneRenderer implements IPrimitivePaneRenderer {
       // Compact position-style overlay to the right of price, not a simulated fill.
       if(this.plan?.targets.length){
         const plan=this.plan;
-        const entry=this.series.priceToCoordinate(plan.entry),stop=this.series.priceToCoordinate(plan.stop_loss),tp=this.series.priceToCoordinate(plan.targets[0].price);
+        const entry=this.series.priceToCoordinate(plan.entry),stop=this.series.priceToCoordinate(plan.stop_loss),tp=this.series.priceToCoordinate(plan.targets.at(-1)!.price);
         if(entry!==null&&stop!==null&&tp!==null){
           const left=mediaSize.width*.73,width=mediaSize.width*.27;
           for(const [y,color] of [[tp,"rgba(53,198,154,.18)"],[stop,"rgba(240,122,132,.2)"]] as const){
