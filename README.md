@@ -2,7 +2,31 @@
 
 A standalone, read-only Deriv synthetic-index research terminal using TradingView Lightweight Charts™, a persistent Python market monitor, and optional OpenAI review.
 
-## What works in v0.2
+## APA-inspired v3
+
+User selected LowKeyFX's APA and all available standard and 1-second Volatility indices.
+The server discovers them from Deriv's public active-symbol catalog at startup; it does not
+guess that MT5-only symbols are available from this feed. The initial verified catalog
+contains 13 markets. Legacy journal and legacy direction heuristics are preserved separately.
+
+This is our **provisional, independently implemented** interpretation, not an authenticated
+copy of LowKeyFX's private rules or proof of performance. References: [creator's public overview](https://lowkeyfx.com/apa-strategy)
+and a [third-party description of structural models](https://www.studocu.com/row/document/european-university-in-ankara-regional-representative/management-info-systems/lowkeyfx-apa-strategy-claude-knowledge-base-reference-guide/182851439).
+The rule proxies use closed D1/H4/H1/M30 context, body and wick anchors at confirmed structures,
+a second-last pre-reversal pivot, latest continuation pivot, role reversal and nearby deeper
+adjacent structure. M15 closed reaction and directional displacement are separate from a
+hypothetical retest. Exact early reversal/Invalidation X rules need verified instruction/examples.
+The displayed plan uses the body retest boundary for a hypothetical entry, actual structural edge
+(plus one verified quote increment when available) for a hypothetical SL, and one or two unbroken
+opposing H1/H4/D1 levels for TP. If none exist, no plan is fabricated. Ratio is to TP1, not net
+performance after execution costs. Signals aren't orders or fills. No backtest or accuracy claim.
+
+The live monitor follows every discovered market; AI selects exact candidate IDs, not numeric prices.
+Automatic AI reviews rotate by oldest review, max 18 attempts per UTC day under the existing
+20-attempt shared cap (two left for manual review). Structure-derived overlays are labeled
+when no current AI selection is available. Screenshot-only vision remains separate.
+
+## Prior v0.2 features
 
 - Live public Deriv tick subscriptions for V10, V10 1S, V25, V100 and V100S; five simultaneous timeframe histories per instrument (D1, H4, H1, M30, M15).
 - The API process runs the monitor even with no browser connected. History refreshes at candle boundaries and periodically, and tick failures reconnect with backoff. Candles are fetched from Deriv; no guessed closed candles.
@@ -70,3 +94,4 @@ npm run build
 Verify the provider's availability and data freshness from the deployed environment. Automated live checks are not a strategy backtest. No automatic order execution, credentials for trading, or claims of profitable performance.
 
 Market data: Deriv public WebSocket. Charts: TradingView Lightweight Charts™ (https://www.tradingview.com/).
+
