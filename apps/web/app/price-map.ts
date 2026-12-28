@@ -24,6 +24,7 @@ class ZoneRenderer implements IPrimitivePaneRenderer {
         ctx.strokeStyle=color;ctx.globalAlpha=.7;ctx.lineWidth=1;ctx.setLineDash([5,4]);
         for(const y of [top,bottom])if(y>=0&&y<=mediaSize.height){ctx.beginPath();ctx.moveTo(0,y+.5);ctx.lineTo(mediaSize.width,y+.5);ctx.stroke();}
         ctx.globalAlpha=1;ctx.setLineDash([]);
+        if(this.plan?.side===z.side)continue; // plan entry and SL already label this area
         const title=(z.side==="buy"?"BUY WATCH":"SELL WATCH")+" · "+z.frame;
         ctx.font="600 11px system-ui";const width=ctx.measureText(title).width+14;
         const x=Math.max(5,mediaSize.width-width-8);
