@@ -73,10 +73,10 @@ def market_watch(analysis, quote, chart_map, signal=None):
     return focus if focus in ("buy","sell","both") else "wait"
 
 
-def v2_market_watch(analysis,quote,signal=None):
+def v2_market_watch(analysis,quote,signal=None,version="research_v2"):
     if not analysis or analysis.get("status")=="loading": return "loading"
     if analysis.get("status")=="unavailable" or analysis.get("issues") or not quote or quote.get("stale"): return "unavailable"
-    return signal_watch(signal) or analysis.get("research_v2",{}).get("watch","wait")
+    return signal_watch(signal) or analysis.get(version,{}).get("watch","wait")
 
 
 @app.get("/api/markets")
@@ -93,7 +93,8 @@ async def markets(request:Request):
                      "speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),
                      "pip":MARKET_META.get(s,{}).get("pip"),"quote":quote,"status":a.get("status","loading"),
                      "direction":a.get("direction"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
-                     "research_watch":v2_market_watch(a,quote,visible_signal(m.refined_signals.latest(s),now))})
+                     "research_watch":v2_market_watch(a,quote,visible_signal(m.refined_signals.latest(s),now)),
+                     "advanced_watch":v2_market_watch(a,quote,visible_signal(m.advanced_signals.latest(s),now),"research_v3")})
     return {"markets":rows,"timeframes":list(TIMEFRAMES),"tick_feed":m.tick_state,"catalog":m.catalog}
 
 
@@ -105,14 +106,14 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     result_map,latest=workspace_map(m,request.app.state.reviewer,symbol,int(time.time()))
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
-        "analysis":analytic,"research_signal":visible_signal(m.refined_signals.latest(symbol),int(time.time())),"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) else None,
+        "analysis":analytic,"advanced_signal":visible_signal(m.advanced_signals.latest(symbol),int(time.time())),"research_signal":visible_signal(m.refined_signals.latest(symbol),int(time.time())),"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) else None,
         "price_increment":MARKET_META.get(symbol,{}).get("pip"),"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
 @app.post("/api/backtest")
 async def start_backtest(request:Request,symbol:str="V25",days:int=7,model:str=VERSION,management:str="ladder",offset:int=0,x_analysis_code:str=Header(default="")):
     select(symbol)
-    if days not in (7,30) or offset not in (0,days): raise HTTPException(400,"Choose a recent or preceding 7/30-day period")
+    if days not in (7,30) or offset not in (0,days,2*days): raise HTTPException(400,"Choose a recent, preceding, or third 7/30-day period")
     if model not in MODELS or management not in MANAGEMENTS: raise HTTPException(400,"Unsupported research model or exit policy")
     if settings.analysis_access_code and not hmac.compare_digest(x_analysis_code.encode(),settings.analysis_access_code.encode()):
         raise HTTPException(403,"Valid private analysis access code required.")
@@ -121,7 +122,7 @@ async def start_backtest(request:Request,symbol:str="V25",days:int=7,model:str=V
 @app.get("/api/backtest")
 async def get_backtest(request:Request,symbol:str="V25",days:int=7,model:str=VERSION,management:str="ladder",offset:int=0):
     select(symbol)
-    if days not in (7,30) or offset not in (0,days): raise HTTPException(400,"Choose a recent or preceding 7/30-day period")
+    if days not in (7,30) or offset not in (0,days,2*days): raise HTTPException(400,"Choose a recent, preceding, or third 7/30-day period")
     if model not in MODELS or management not in MANAGEMENTS: raise HTTPException(400,"Unsupported research model or exit policy")
     return request.app.state.backtests.status(symbol,days,model,management,offset)
 
@@ -145,7 +146,7 @@ async def structure(request:Request,symbol:str="V25",timeframe:str="M15"):
 
 @app.get("/api/journal")
 async def journal(request:Request):
-    return {"events":request.app.state.monitor.journal.history(),"signals":request.app.state.monitor.signals.history(),"research_signals":request.app.state.monitor.refined_signals.history()}
+    return {"events":request.app.state.monitor.journal.history(),"signals":request.app.state.monitor.signals.history(),"research_signals":request.app.state.monitor.refined_signals.history(),"advanced_signals":request.app.state.monitor.advanced_signals.history()}
 
 @app.post("/api/ai/review")
 async def review(request:Request,x_analysis_code:str=Header(default="")):

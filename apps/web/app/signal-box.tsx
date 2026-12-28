@@ -4,7 +4,7 @@ import {botPayload,signalMessage,signalStatus,type Signal} from "./signals";
 import type {PricePlan} from "./price-map";
 export function SignalBox({market,plan,signal}:{market:string;plan:PricePlan;signal:Signal|null}){
   const [feedback,setFeedback]=useState("");
-  const {header,values,text}=signalMessage(market,plan,signal);
+  const {header,values,text,footer}=signalMessage(market,plan,signal);
   async function copy(value:string, label:string){
     try{await navigator.clipboard.writeText(value);setFeedback(label+" copied");}
     catch{setFeedback("Clipboard unavailable. Select the text manually.");}
@@ -12,7 +12,7 @@ export function SignalBox({market,plan,signal}:{market:string;plan:PricePlan;sig
   async function richCopy(){
     try{
       const safe=(s:string)=>s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
-      const html="<b>"+safe(header)+"</b><br>"+values.map(([l,v])=>safe(l)+": <code>"+safe(v)+"</code>").join("<br>")+"<br>Experimental research setup · conditional retest";
+      const html="<b>"+safe(header)+"</b><br>"+values.map(([l,v])=>safe(l)+": <code>"+safe(v)+"</code>").join("<br>")+"<br>"+safe(footer);
       if(typeof ClipboardItem==="undefined")throw new Error("Plain fallback");
       await navigator.clipboard.write([new ClipboardItem({"text/plain":new Blob([text],{type:"text/plain"}),"text/html":new Blob([html],{type:"text/html"})})]);
       setFeedback("Signal copied · monospace where supported");

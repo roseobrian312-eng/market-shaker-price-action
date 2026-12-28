@@ -71,7 +71,7 @@ def advance(signal, candle):
     # candle. We cannot assume that an intrabar target preceded an SL touch.
     at_be=signal["state"]=="active" and signal.get("management")=="be1" and bool(signal["hits"])
     stop=entry if at_be else p["stop_loss"]
-    final=p["targets"][-1]["price"]
+    final=p["targets"][0 if signal.get("cancel_on_first_target") else -1]["price"]
     touched=candle["low"]<=entry<=candle["high"]
     stop_hit=candle["low"]<=stop if buy else candle["high"]>=stop
     invalid=candle["close"]<=p["invalidation"] if buy else candle["close"]>=p["invalidation"]
@@ -80,10 +80,34 @@ def advance(signal, candle):
     def finish(state,reason,net=None):
         signal.update(state=state,close_reason=reason,closed_at=t+900,net_r=net)
     if signal["state"]=="ready":
+        if p.get("entry_mode")=="next_open":
+            # Known open of the very next candle; no retrospective entry at
+            # the prior close. Recompute exact R ladder using the frozen
+            # structural ceiling and actual fill, never future candle extrema.
+            from app.apa import r_targets
+            actual=candle["open"]
+            if t!=signal["ready_at"]:finish("expired","Next-open entry window missed");return signal
+            if actual<=stop if buy else actual>=stop:
+                finish("invalidated","Next candle opened beyond the stop");return signal
+            risk=abs(actual-stop); first=p.get("confirmation",{}).get("first_opposing_level")
+            if first is None or (first-actual if buy else actual-first)<2*risk:
+                finish("expired","Next open leaves insufficient room to opposing structure");return signal
+            target,objective=r_targets(actual,stop,signal["side"],[p["objective"]],signal.get("price_increment"))
+            if len(target)<2:
+                finish("expired","Next open no longer offers a complete 2R target");return signal
+            from copy import deepcopy
+            replacement=deepcopy(p);replacement.update(entry=actual,targets=target,objective=objective,rr=round(target[-1]["r"],2))
+            policy=signal.get("management","ladder")
+            test=deepcopy(signal);test["plan"]=replacement
+            if configure_management(test,policy) is None:
+                finish("expired","Next open cannot meet selected target policy");return signal
+            signal.update(plan=test["plan"],weights=test["weights"],management=policy,state="active",filled_at=t)
+            if stop_hit:finish("loss","Stop reached on entry candle",-1.0)
+            return signal
         if not touched:
             if invalid or stop_hit: finish("invalidated","Invalidated before entry")
-            elif final_hit: finish("expired","Objective reached without a retest")
-            elif t+900-signal["ready_at"]>=PENDING_BARS*900: finish("expired","No retest within 6 hours")
+            elif final_hit: finish("expired","First target reached without a retest" if signal.get("cancel_on_first_target") else "Objective reached without a retest")
+            elif t+900-signal["ready_at"]>=signal.get("pending_bars",PENDING_BARS)*900: finish("expired","Retest window expired" if signal.get("pending_bars") else "No retest within 6 hours")
             return signal
         signal.update(state="active",filled_at=t)
         # Stop wins competing entry-bar events; no TP credited on fill candle.
@@ -107,8 +131,10 @@ def advance(signal, candle):
 class SignalJournal:
     def __init__(self, db, model=VERSION):
         from app.refined import VERSION as V2
-        if model not in (VERSION,V2): raise ValueError("Unsupported signal journal")
-        self.db=db;self.model=model;self.table="apa_signals" if model==VERSION else "apa_signals_v2"
+        from app.advanced import VERSION as V3
+        tables={VERSION:"apa_signals",V2:"apa_signals_v2",V3:"apa_signals_v3"}
+        if model not in tables: raise ValueError("Unsupported signal journal")
+        self.db=db;self.model=model;self.table=tables[model]
         self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table}(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,ready_at INTEGER NOT NULL,payload TEXT NOT NULL)")
         self.db.commit()
     def history(self,limit=100):
@@ -130,8 +156,9 @@ class SignalJournal:
                 if c["time"]>=previous["last_checked"]: advance(previous,c)
             if json.dumps(previous)!=before: self.save(previous)
             if previous["state"] in ("ready","active"): return previous
-        from app.refined import candidate_v2
-        fn=candidate if self.model==VERSION else candidate_v2
+        from app.refined import candidate_v2, VERSION as V2
+        from app.advanced import candidate_v3, VERSION as V3
+        fn={VERSION:candidate,V2:candidate_v2,V3:candidate_v3}[self.model]
         new=fn(symbol,window,now,increment,catalog,analysis.get("direction"))
         if new and (not previous or new["ready_at"]>previous["ready_at"]):
             self.save(new)

@@ -6,12 +6,14 @@ from app.strategy import evaluate
 from app.price_map import build_catalog, empty_catalog
 from app.signals import SignalJournal, context
 from app.refined import VERSION as V2, watch_v2
+from app.advanced import VERSION as V3, watch_v3
 
 class Monitor:
     def __init__(self,journal):
         self.journal=journal
         self.signals=SignalJournal(journal.db)
         self.refined_signals=SignalJournal(journal.db,V2)
+        self.advanced_signals=SignalJournal(journal.db,V3)
         self.history={s:{} for s in SYMBOLS}
         self.quotes={}
         self.last_fetch={}
@@ -94,6 +96,8 @@ class Monitor:
                     self.signals.update(symbol,window,analysis,now,MARKET_META.get(symbol,{}).get("pip"),analysis["price_catalog"])
                     self.refined_signals.update(symbol,window,analysis,now,MARKET_META.get(symbol,{}).get("pip"),analysis["price_catalog"])
                     analysis["research_v2"]=watch_v2(analysis,analysis["price_catalog"],window,now) if not analysis["issues"] else {"watch":"unavailable","zone":None,"reason":"Waiting for complete data."}
+                    self.advanced_signals.update(symbol,window,analysis,now,MARKET_META.get(symbol,{}).get("pip"),analysis["price_catalog"])
+                    analysis["research_v3"]=watch_v3(symbol,window,now) if not analysis["issues"] else {"watch":"unavailable","zone":None,"major":[],"structure":{},"reason":"Waiting for complete data."}
                     self.analysis[symbol]=analysis
                 except Exception as exc:
                     self.analysis[symbol]={"symbol":symbol,"as_of":now,"status":"unavailable",
