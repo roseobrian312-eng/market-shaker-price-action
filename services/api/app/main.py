@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-from app.market_data import SYMBOLS, TIMEFRAMES
+from app.market_data import SYMBOLS, MARKET_META, market_label, TIMEFRAMES
 from app.structure import analyse_structure
 from app.journal import Journal
 from app.monitor import Monitor
@@ -45,12 +45,12 @@ async def health(request:Request):
     m=request.app.state.monitor
     return {"status":"ok","tick_feed":m.tick_state,"catalog":m.catalog,"worker_enabled":settings.monitor_enabled,
             "ready_markets":sum(a.get("status")!="unavailable" for a in m.analysis.values()),
-            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":2}
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":3,"market_count":len(SYMBOLS)}
 
 @app.get("/api/markets")
 async def markets(request:Request):
     m=request.app.state.monitor
-    return {"markets":[{"key":s,"symbol":v,"quote":m.quote(s),"status":m.analysis.get(s,{}).get("status","loading"),
+    return {"markets":[{"key":s,"symbol":v,"name":MARKET_META.get(s,{}).get("name",market_label(s)),"speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),"pip":MARKET_META.get(s,{}).get("pip"),"quote":m.quote(s),"status":m.analysis.get(s,{}).get("status","loading"),
                         "direction":m.analysis.get(s,{}).get("direction")} for s,v in SYMBOLS.items()],
             "timeframes":list(TIMEFRAMES),"tick_feed":m.tick_state,"catalog":m.catalog}
 
@@ -62,10 +62,10 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     latest=request.app.state.reviewer.latest(symbol)
     catalog=a.get("price_catalog") or empty_catalog(symbol,int(time.time()))
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
-    result_map=current_map(catalog,latest,m.history[symbol].get("M15",[]),int(time.time()),a.get("direction"))
+    result_map=current_map(catalog,latest,m.history.get(symbol,{}).get("M15",[]),int(time.time()),a.get("direction"))
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
         "analysis":analytic,"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)),
-        "ai_auto_enabled":settings.ai_auto_enabled,
+        "price_increment":MARKET_META.get(symbol,{}).get("pip"),"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
 @app.get("/api/candles")
@@ -121,3 +121,4 @@ async def review(request:Request,x_analysis_code:str=Header(default="")):
         return await request.app.state.reviewer.review(symbol,evidence,images)
     except ValueError as exc:
         raise HTTPException(503,str(exc)) from exc
+
