@@ -26,14 +26,21 @@ MAP_SCHEMA={"type":"object","properties":{
     "major_level_ids":{"type":"array","items":{"type":"string"}},
     "focus":{"type":"string","enum":["buy","sell","both","wait"]}},
     "required":["buy_zone_id","sell_zone_id","major_level_ids","focus"],"additionalProperties":False}
-MAP_INSTRUCTIONS="""You are selecting a clean price-action chart markup, not writing an essay.
-Read D1 context, H4 major structure, H1 directional bias, M30 reaction areas and M15 entry confirmation in that order.
-Use the supplied zone_catalog candidates. Select at most one conditional buy watch below/in price, one conditional sell watch above/in price,
-and at most two significant D1/H4 major levels (one per side). Buy and sell watch areas must not overlap. Watch zones must have watch_eligible=true; broad higher-timeframe zones are major levels only. Prefer recent, distinct, repeated reactions and higher-timeframe confluence.
-Use ONLY exact supplied candidate IDs or null; no invented prices or levels. If a side has no credible zone, use null.
-Set focus to wait when higher timeframes disagree or entry evidence remains ambiguous; both means two valid conditional possibilities, NOT two entries.
-No order placement, personalized sizing or claim of a profitable edge. Invalidation is the actual zone boundary; M15 close confirms or invalidates.
-Return the requested structured selection only. Never elevate a watch zone to a confirmed setup; the deterministic engine owns confirmation."""
+MAP_INSTRUCTIONS="""Select a clean LowKeyFX-inspired Advanced Price Action (APA) research markup.
+Use raw OHLC only. Public APA principles emphasize distinguishing genuine from false structures, key support/resistance,
+multi-timeframe validation and precision retests. This implementation uses explicit provisional pattern proxies:
+invalidation_point = second-last confirmed opposing structure before a genuine closed directional reversal;
+new_invalidation = latest confirmed structure before a continuation break; break_retest = a closed break and role flip;
+hidden_invalidation = a distinct deeper adjacent structural anchor near a break/retest (provisional proximity rule);
+structure_retest = a confirmed swing reaction area (lower confidence than a break-backed level).
+Review D1 macro, H4 major levels, H1 structural shift, M30 reaction, then M15 closed-candle confirmation.
+Prioritize break-backed body anchors, fresh/respected structural retests, rejection/sweep visible in supplied candles, and confluence;
+do not assume every wick or structure break is actionable. Synthetic prices are generated: never infer human or institutional order flow.
+Use the supplied zone_catalog only. Select one non-overlapping watch per side at most and up to two significant D1/H4 major levels (one per side).
+Watch zones must have watch_eligible=true. Prefer candidates with an evidence-based plan: body retest entry, structural stop and opposing target.
+Only supplied IDs or null; never invent a price, pattern, confirmation, or target. If evidence is insufficient, select null or focus wait.
+Set focus wait when higher timeframes disagree or confirmation is missing. Watch areas and plans are conditional research, not trades.
+Return only the structured selection. The engine controls every plotted price and confirmation status; no orders or sizing."""
 
 logger=logging.getLogger("uvicorn.error")
 QUOTA_CODES={"credit_balance_exhausted","insufficient_quota","organization_spend_limit_exceeded",
@@ -205,11 +212,8 @@ class AIReviewer:
                 snapshots=list(monitor.analysis.items())
                 jobs=[]
                 now=int(time.time())
-                # Prioritize new deterministic setups over routine chart-map refreshes.
-                for symbol,a in snapshots:
-                    setup=a.get("setup")
-                    if setup and a.get("status") in ("developing","confirmed_research"):
-                        jobs.append((symbol,"map-v2:"+setup["id"]+":"+a["status"]))
+                # Round-robin by oldest review so the expanded market list does not
+                # drain the shared daily allowance on the first few instruments.
                 for symbol,a in snapshots:
                     catalog=a.get("price_catalog")
                     if not catalog or not catalog.get("candidates") or a.get("issues"):
@@ -218,14 +222,14 @@ class AIReviewer:
                     view=current_map(catalog,latest,monitor.history[symbol].get("M15",[]),now)
                     if view["source"]=="ai" and latest.get("signature")==catalog["signature"]:
                         continue
-                    # At most one routine map attempt per market in each 6-hour bucket.
-                    if latest and latest.get("selection") and now-latest.get("at",0)<6*3600:
-                        if view["source"]=="ai":
-                            continue
-                    jobs.append((symbol,f"map-v2:refresh:{symbol}:{now//21600}"))
+                    if view["source"]=="ai" and latest and now-latest.get("at",0)<6*3600:
+                        continue
+                    # Prioritize first review for every market; then oldest review.
+                    jobs.append((symbol,f"apa-v3:refresh:{symbol}:{now//21600}",latest.get("at",0) if latest else 0))
+                jobs.sort(key=lambda item:item[2])
                 attempted=set()
-                for symbol,key in jobs:
-                    if symbol in attempted or self.count()>=max(0,settings.ai_daily_limit):
+                for symbol,key,_ in jobs:
+                    if symbol in attempted or self.count()>=max(0,settings.ai_daily_limit-2):
                         continue
                     if self.db.execute("SELECT 1 FROM ai_log WHERE event_key=?",(key,)).fetchone():
                         continue
@@ -253,3 +257,4 @@ def market_context(monitor,symbol):
         raise ValueError("No valid chart levels are available yet.")
     return {"analysis":{k:v for k,v in a.items() if k!="price_catalog"},"zone_catalog":catalog,"candles":{f:closed_candles(monitor.history[symbol].get(f,[]),seconds,a["as_of"])[-40:]
                                      for f,seconds in TIMEFRAMES.items()}}
+
