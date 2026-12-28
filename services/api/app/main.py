@@ -64,7 +64,7 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
     result_map=current_map(catalog,latest,m.history.get(symbol,{}).get("M15",[]),int(time.time()),a.get("direction"))
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
-        "analysis":analytic,"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)),
+        "analysis":analytic,"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) else None,
         "price_increment":MARKET_META.get(symbol,{}).get("pip"),"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
