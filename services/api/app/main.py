@@ -47,22 +47,47 @@ async def health(request:Request):
             "ready_markets":sum(a.get("status")!="unavailable" for a in m.analysis.values()),
             "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":3,"market_count":len(SYMBOLS)}
 
+def workspace_map(monitor, reviewer, symbol, now):
+    analysis=monitor.analysis.get(symbol,{})
+    catalog=analysis.get("price_catalog") or empty_catalog(symbol,now)
+    latest=reviewer.latest(symbol)
+    return current_map(catalog,latest,monitor.history.get(symbol,{}).get("M15",[]),now,analysis.get("direction")),latest
+
+
+def market_watch(analysis, quote, chart_map):
+    # A stale feed or unresolved history must never advertise an actionable watch.
+    if not analysis or analysis.get("status")=="loading":
+        return "loading"
+    if analysis.get("status")=="unavailable" or analysis.get("issues") or not quote or quote.get("stale"):
+        return "unavailable"
+    focus=chart_map.get("focus","wait")
+    return focus if focus in ("buy","sell","both") else "wait"
+
+
 @app.get("/api/markets")
 async def markets(request:Request):
     m=request.app.state.monitor
-    return {"markets":[{"key":s,"symbol":v,"name":MARKET_META.get(s,{}).get("name",market_label(s)),"speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),"pip":MARKET_META.get(s,{}).get("pip"),"quote":m.quote(s),"status":m.analysis.get(s,{}).get("status","loading"),
-                        "direction":m.analysis.get(s,{}).get("direction")} for s,v in SYMBOLS.items()],
-            "timeframes":list(TIMEFRAMES),"tick_feed":m.tick_state,"catalog":m.catalog}
+    reviewer=request.app.state.reviewer
+    now=int(time.time())
+    rows=[]
+    for s,v in SYMBOLS.items():
+        a=m.analysis.get(s,{})
+        quote=m.quote(s)
+        chart_map,_=workspace_map(m,reviewer,s,now)
+        rows.append({"key":s,"symbol":v,"name":MARKET_META.get(s,{}).get("name",market_label(s)),
+                     "speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),
+                     "pip":MARKET_META.get(s,{}).get("pip"),"quote":quote,"status":a.get("status","loading"),
+                     "direction":a.get("direction"),"watch":market_watch(a,quote,chart_map)})
+    return {"markets":rows,"timeframes":list(TIMEFRAMES),"tick_feed":m.tick_state,"catalog":m.catalog}
+
 
 @app.get("/api/workspace")
 async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     select(symbol,timeframe)
     m=request.app.state.monitor
     a=m.analysis.get(symbol,{"status":"loading","reason":"Loading market history…","frames":{},"setup":None,"issues":{}})
-    latest=request.app.state.reviewer.latest(symbol)
-    catalog=a.get("price_catalog") or empty_catalog(symbol,int(time.time()))
+    result_map,latest=workspace_map(m,request.app.state.reviewer,symbol,int(time.time()))
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
-    result_map=current_map(catalog,latest,m.history.get(symbol,{}).get("M15",[]),int(time.time()),a.get("direction"))
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
         "analysis":analytic,"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) else None,
         "price_increment":MARKET_META.get(symbol,{}).get("pip"),"ai_auto_enabled":settings.ai_auto_enabled,
@@ -121,4 +146,5 @@ async def review(request:Request,x_analysis_code:str=Header(default="")):
         return await request.app.state.reviewer.review(symbol,evidence,images)
     except ValueError as exc:
         raise HTTPException(503,str(exc)) from exc
+
 
