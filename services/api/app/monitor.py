@@ -3,6 +3,7 @@ import asyncio
 import time
 from app.market_data import get_candles, active_symbols, tick_stream, SYMBOLS, TIMEFRAMES
 from app.strategy import evaluate
+from app.price_map import build_catalog, empty_catalog
 
 class Monitor:
     def __init__(self,journal):
@@ -72,6 +73,7 @@ class Monitor:
                     if analysis["issues"]:
                         analysis.update(status="unavailable",setup=None,reason="Waiting for healthy market data on all five timeframes.")
                     self.journal.update(analysis,self.history[symbol].get("M15",[]),now)
+                    analysis["price_catalog"]=empty_catalog(symbol,now) if analysis["issues"] else build_catalog(symbol,self.history[symbol],now)
                     self.analysis[symbol]=analysis
                 except Exception as exc:
                     self.analysis[symbol]={"symbol":symbol,"as_of":now,"status":"unavailable",
