@@ -23,5 +23,8 @@ export function entryArrow(plan:PricePlan|null, focus:string|undefined, frame:st
 }
 
 export function watchLabel(watch?:string){
+  const states:Record<string,string>={reaction:"Confirming",ready:"Ready",active:"Active",invalidated:"Invalidated",expired:"Expired",win:"Win",loss:"Loss",breakeven:"Break even",unresolved:"Unresolved"};
+  const [side,state]=(watch||"").split("_");
+  if((side==="buy"||side==="sell")&&states[state])return (side==="buy"?"Buy ":"Sell ")+states[state];
   return ({buy:"Buy watch",sell:"Sell watch",both:"Buy / sell watch",wait:"Wait",unavailable:"Data unavailable",loading:"Loading"} as Record<string,string>)[watch||""]||"Wait";
 }
