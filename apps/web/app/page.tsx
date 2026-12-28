@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ZonePrimitive, zoneRange, zoneColor, type ChartMap, type Zone } from "./price-map";
-import { createChart, createSeriesMarkers, CandlestickSeries, ColorType, LineStyle, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type IPriceLine, type SeriesMarker, type UTCTimestamp } from "lightweight-charts";
+import { ZonePrimitive, zoneRange, zoneColor, modelName, type PricePlan, type ChartMap, type Zone } from "./price-map";
+import { createChart, createSeriesMarkers, CandlestickSeries, ColorType, LineStyle, type AutoscaleInfoProvider, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type IPriceLine, type SeriesMarker, type UTCTimestamp } from "lightweight-charts";
 
 const API = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/,"");
 const FRAMES = ["D1", "H4", "H1", "M30", "M15"] as const;
 type Frame=typeof FRAMES[number];
-const MARKET_NAMES:Record<string,string>={"V10":"Volatility 10","V10 1S":"Volatility 10 (1s)","V25":"Volatility 25","V100":"Volatility 100","V100S":"Volatility 100 (1s)"};
+const marketName=(key:string)=>"Volatility "+key.match(/\d+/)?.[0]+(key.endsWith("S")?" (1s)":"");
 const ROLES=["Macro context","Major structure","Directional bias","Setup zone","Entry trigger"];
 type Candle={time:number;open:number;high:number;low:number;close:number};
 type Pivot={kind:string;time:number;price:number};
@@ -18,15 +18,15 @@ type Setup={id:string;side:string;invalidation:number;invalidation_rule:string;e
 type Analysis={as_of?:number;status:string;direction?:string;reason:string;frames:Partial<Record<Frame,Structure>>;setup:Setup|null;issues:Record<string,string>};
 type Quote={price:number;time:number;stale:boolean};
 type Review={symbol:string;at:number;mode:string;model:string;review?:Record<string,string>;price_map?:ChartMap;event_key:string|null};
-type Workspace={symbol:string;timeframe:Frame;candles:Candle[];quote:Quote|null;analysis:Analysis;latest_ai:Review|null;error:string|null;ai_configured:boolean;price_map?:ChartMap;ai_auto_enabled?:boolean};
-type Market={key:string;symbol:string;quote:Quote|null;status:string;direction?:string};
+type Workspace={symbol:string;timeframe:Frame;candles:Candle[];quote:Quote|null;analysis:Analysis;latest_ai:Review|null;error:string|null;ai_configured:boolean;price_map?:ChartMap;ai_auto_enabled?:boolean;price_increment?:number|null};
+type Market={key:string;symbol:string;name?:string;speed?:"standard"|"1s";pip?:number|null;quote:Quote|null;status:string;direction?:string};
 type JournalEvent={seq:number;symbol:string;status:string;at:number;setup:Setup};
 
 const fmt=(n:number|null|undefined)=>n==null?"—":n.toLocaleString("en-US",{maximumFractionDigits:6});
 const clock=(epoch:number|undefined)=>epoch?new Date(epoch*1000).toLocaleString():"—";
 function statusText(s:string){return ({confirmed_research:"Research confirmed",developing:"Developing",waiting:"Wait",unavailable:"Data unavailable",loading:"Loading",invalidated:"Invalidated",expired:"Expired"} as Record<string,string>)[s]||s;}
 function tone(s:string){return ["bullish","buy","confirmed_research"].includes(s)?"green":["bearish","sell","invalidated","unavailable"].includes(s)?"red":s==="developing"?"amber":"muted";}
-function Chart({data,frame,markersOn,mapOn,healthy}:{data:Workspace;frame:Frame;markersOn:boolean;mapOn:boolean;healthy:boolean}){
+function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan}:{data:Workspace;frame:Frame;markersOn:boolean;mapOn:boolean;healthy:boolean;plan:PricePlan|null;fitPlan:boolean}){
   const host=useRef<HTMLDivElement>(null);
   const series=useRef<ISeriesApi<"Candlestick">|null>(null);
   const markerApi=useRef<ISeriesMarkersPluginApi<Time>|null>(null);
@@ -63,28 +63,42 @@ function Chart({data,frame,markersOn,mapOn,healthy}:{data:Workspace;frame:Frame;
     }
     markerApi.current?.setMarkers(marks.sort((a,b)=>a.time-b.time));
     for(const l of lines.current)s.removePriceLine(l);lines.current=[];
-    const setup=data.analysis.setup;
     const map=data.price_map;
     const valid=healthy&&mapOn&&map?.symbol===data.symbol&&!Object.keys(data.analysis.issues).length;
     const zones=valid?[map.buy,map.sell].filter((z):z is Zone=>z!==null):[];
-    zonePrimitive.current?.setZones(zones);
+    const activePlan=valid?plan:null;
+    zonePrimitive.current?.setZones(zones,activePlan);
+    const step=data.price_increment;
+    const precision=step&&step>0?Math.min(8,Math.max(0,Math.ceil(-Math.log10(step)-1e-7))):4;
+    s.applyOptions({priceFormat:{type:"price",precision,minMove:step&&step>0?step:0.0001},
+      autoscaleInfoProvider:((original)=>{
+        const base=original(); if(!base?.priceRange||!activePlan||!fitPlan)return base;
+        const values=[activePlan.entry,activePlan.stop_loss,activePlan.targets[0]?.price].filter((x):x is number=>typeof x==="number");
+        return {...base,priceRange:{minValue:Math.min(base.priceRange.minValue,...values),maxValue:Math.max(base.priceRange.maxValue,...values)}};
+      }) as AutoscaleInfoProvider});
     if(valid){
       const shown=new Set(zones.map(z=>z.id));
       for(const z of map.major)if(!shown.has(z.id)){
         lines.current.push(s.createPriceLine({price:z.level,color:"#a79ad5",lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:z.frame+" "+(z.side==="buy"?"SUPPORT":"RESISTANCE")}));
       }
       for(const z of zones){
+        if(activePlan?.side===z.side)continue;
         const price=z.side==="buy"?z.lower:z.upper;
         lines.current.push(s.createPriceLine({price,color:zoneColor(z.side),lineWidth:1,lineStyle:LineStyle.Dotted,axisLabelVisible:true,title:(z.side==="buy"?"BUY":"SELL")+" INVALIDATION"}));
       }
-      // Confirmed/developing setup levels are separate from the proposed watch zones.
-      if(setup&&data.analysis.status==="confirmed_research"){
-        for(const [name,price,color] of [["M15 confirmed research",setup.entry,"#69b9ec"],["Setup invalidation",setup.invalidation,"#e2b46d"],["Structural target",setup.target,"#8299cb"]] as const){
-          if(price!=null)lines.current.push(s.createPriceLine({price,color,lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:name}));
+      if(activePlan){
+        const side=activePlan.side.toUpperCase();
+        for(const [name,price,color,style] of [
+          [side+" ENTRY (RETEST)",activePlan.entry,"#61bceb",LineStyle.Solid],
+          [side+" SL",activePlan.stop_loss,"#ed7480",LineStyle.Solid],
+          ["TP1 · "+activePlan.targets[0]?.frame,activePlan.targets[0]?.price,"#39cfa0",LineStyle.Solid],
+          ["TP2 · "+activePlan.targets[1]?.frame,activePlan.targets[1]?.price,"#39cfa0",LineStyle.Dashed]
+        ] as const){
+          if(price!=null)lines.current.push(s.createPriceLine({price,color,lineWidth:1,lineStyle:style,axisLabelVisible:true,title:name}));
         }
       }
     }
-  },[data,frame,markersOn,mapOn,healthy]);
+  },[data,frame,markersOn,mapOn,healthy,plan,fitPlan]);
   return <div className="chart" ref={host}/>;
 }
 async function getJSON(path:string,signal?:AbortSignal){
@@ -100,6 +114,11 @@ export default function Home(){
   const [markersOn,setMarkersOn]=useState(false),[mapOn,setMapOn]=useState(true),[tab,setTab]=useState<"analysis"|"journal"|"ai">("ai");
   const [code,setCode]=useState(""),[images,setImages]=useState<File[]>([]),[review,setReview]=useState<Review|null>(null),[reviewError,setReviewError]=useState(""),[busy,setBusy]=useState(false);
   const [refresh,setRefresh]=useState(0);
+  const [marketFilter,setMarketFilter]=useState<"all"|"standard"|"1s">("all");
+  const [planSide,setPlanSide]=useState<"auto"|"buy"|"sell">("auto");
+  const [fitPlan,setFitPlan]=useState(true);
+  function chooseMarket(key:string){setMarket(key);setPlanSide("auto");setReview(null);setReviewError("");}
+
   useEffect(()=>{
     const ctl=new AbortController();let timer:ReturnType<typeof setTimeout>;
     async function poll(){try{const d=await getJSON("/api/workspace?symbol="+encodeURIComponent(market)+"&timeframe="+frame,ctl.signal);if(!ctl.signal.aborted){setData(d);setError("");}}
@@ -115,12 +134,20 @@ export default function Home(){
     void poll();return()=>{ctl.abort();clearTimeout(timer);};
   },[]);
   const current=data?.symbol===market&&data.timeframe===frame?data:null;
-  const a=current?.analysis,setup=a?.setup;
+  const a=current?.analysis;
   const quote=current?.quote;
   const map=current?.price_map;
   const connected=Boolean(tickState==="connected"&&!error&&quote&&!quote.stale);
   const healthy=connected&&!!a&&!Object.keys(a.issues).length;
   const marketReview=review?.symbol===market?review:null;
+  const buy=map?.buy?.plan??null,sell=map?.sell?.plan??null;
+  const nearest=buy&&sell&&map?.reference!=null?(Math.abs(buy.entry-map.reference)<=Math.abs(sell.entry-map.reference)?buy:sell):buy||sell;
+  const plan=!healthy?null:planSide==="buy"?buy:planSide==="sell"?sell:map?.focus==="buy"?buy||sell:map?.focus==="sell"?sell||buy:nearest;
+  const focused=!!plan&&map?.focus===plan.side;
+  const planStatus=plan?.status==="trigger_observed"&&focused?"M15 trigger observed":plan?.status==="reaction"||plan?.status==="trigger_observed"?"Reaction observed · wait":"Conditional retest";
+  const visibleMarkets=markets.filter(m=>marketFilter==="all"||(m.speed||(m.key.endsWith("S")?"1s":"standard"))===marketFilter);
+  const selectedName=markets.find(m=>m.key===market)?.name||marketName(market);
+
   async function analyze(useScreenshots=false){
     setBusy(true);setReviewError("");setReview(null);
     try{
@@ -136,31 +163,33 @@ export default function Home(){
   return <main className="shell">
     <header className="topbar"><div className="brand"><div className="mark">M<span>↗</span></div><div>MARKET SHAKER<small>PRICE ACTION AI</small></div></div><div className="header-status"><span className={"dot "+(connected?"green":"amber")}/>{connected?"DERIV LIVE":tickState==="offline"?"API OFFLINE":"FEED "+tickState.toUpperCase()}<span className="header-separator"/> <span className="desktop-only">RESEARCH TERMINAL</span></div></header>
     <div className="content">
-      <div className="title-row"><div><h1>Market intelligence</h1><p className="sub">Synthetic indices · Invalidation-first research</p></div><button className="refresh" onClick={()=>setRefresh(x=>x+1)}>↻ Reconnect view</button></div>
-      <div className="market-grid">{Object.keys(MARKET_NAMES).map(key=>{const m=markets.find(x=>x.key===key);return <button key={key} className={"market "+(market===key?"active":"")} onClick={()=>{setMarket(key);setReview(null);setReviewError("");}}><div className="market-title"><strong>{key}</strong><span className={"dot "+(m?.quote&&!m.quote.stale?"green":"muted")}/></div><b>{fmt(m?.quote?.price)}</b><span className={tone(m?.status||"loading")}>{m?.direction?m.direction.toUpperCase()+" · ":""}{statusText(m?.status||"loading")}</span></button>;})}</div>
+      <div className="title-row"><div><h1>Market intelligence</h1><p className="sub">Volatility indices · APA structure & invalidation</p></div><button className="refresh" onClick={()=>setRefresh(x=>x+1)}>↻ Reconnect view</button></div>
+      <div className="market-picker"><div className="market-filters">{(["all","standard","1s"] as const).map(x=><button key={x} className={marketFilter===x?"selected":""} onClick={()=>setMarketFilter(x)}>{x==="all"?"All markets":x==="standard"?"Standard":"1-second"}</button>)}<small>{markets.length} markets</small></div><select aria-label="Select volatility market" value={market} onChange={e=>chooseMarket(e.target.value)}>{!markets.some(m=>m.key===market)&&<option value={market}>{selectedName}</option>}{markets.map(m=><option key={m.key} value={m.key}>{m.name||marketName(m.key)}</option>)}</select></div>
+      <div className="market-grid">{visibleMarkets.map(m=>{const key=m.key;return <button key={key} className={"market "+(market===key?"active":"")} onClick={()=>chooseMarket(key)}><div className="market-title"><strong>{key}</strong><span className={"dot "+(m?.quote&&!m.quote.stale?"green":"muted")}/></div><b>{fmt(m?.quote?.price)}</b><span className={tone(m?.status||"loading")}>{m?.status==="unavailable"?"Waiting for data":m?.quote?.stale?"Stale quote":m?.quote?"Live":"Loading"}</span></button>;})}</div>
       <div className="workspace-grid">
         <section className="chart-panel">
-          <div className="panel-head"><div><strong>{MARKET_NAMES[market]}</strong><div className="chart-price">{fmt(quote?.price)} <span className={connected?"green":"muted"}>{connected?"Live quote":"Not live"}</span></div></div><div className="time-toolbar">{FRAMES.map(f=><button className={frame===f?"selected":""} key={f} onClick={()=>setFrame(f)}>{f}</button>)}</div></div>
-          <div className="chart-tools"><div className="chart-controls"><label><input type="checkbox" checked={mapOn} onChange={e=>setMapOn(e.target.checked)}/> Major levels &amp; zones</label><label><input type="checkbox" checked={markersOn} onChange={e=>setMarkersOn(e.target.checked)}/> Structure markers</label></div><span className="map-legend"><i className="buy-key"/> Buy watch <i className="sell-key"/> Sell watch <i className="major-key"/> Major level</span></div>
-          <div className="chart-wrap">{current?<Chart data={current} frame={frame} markersOn={markersOn} mapOn={mapOn} healthy={healthy}/>:<div className="chart loading">{error||"Loading chart…"}</div>}{current&&!current.candles.length?<div className="chart-overlay">{current.error||"Waiting for Deriv candles…"}</div>:null}</div>
-          <div className="notice">{current?.error||error||"Conditional watch areas · M15 confirmation required · Invalidation on candle close."} <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></div>
+          <div className="panel-head"><div><strong>{selectedName}</strong><div className="chart-price">{fmt(quote?.price)} <span className={connected?"green":"muted"}>{connected?"Live quote":"Not live"}</span></div></div><div className="time-toolbar">{FRAMES.map(f=><button className={frame===f?"selected":""} key={f} onClick={()=>setFrame(f)}>{f}</button>)}</div></div>
+          <div className="chart-tools"><div className="chart-controls"><label><input type="checkbox" checked={mapOn} onChange={e=>setMapOn(e.target.checked)}/> APA levels &amp; zones</label><label><input type="checkbox" checked={markersOn} onChange={e=>setMarkersOn(e.target.checked)}/> Structure markers</label><label><input type="checkbox" checked={fitPlan} onChange={e=>setFitPlan(e.target.checked)}/> Fit plan</label></div><span className="map-legend"><i className="buy-key"/> Buy watch <i className="sell-key"/> Sell watch <i className="major-key"/> Major level</span></div>
+          <div className="chart-wrap">{current?<Chart data={current} frame={frame} markersOn={markersOn} mapOn={mapOn} healthy={healthy} plan={plan} fitPlan={fitPlan}/>:<div className="chart loading">{error||"Loading chart…"}</div>}{current&&!current.candles.length?<div className="chart-overlay">{current.error||"Waiting for Deriv candles…"}</div>:null}</div>
+          <div className="notice">{current?.error||error||"APA-inspired research · Retest entries are conditional, not fills."} <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></div>
         </section>
         <aside className="analysis-panel"><div className="panel-head"><strong>Multi-timeframe analysis</strong><span className="muted">D1 → M15</span></div>
           <div className="frame-list">{FRAMES.map((f,i)=>{const bias=a?.frames[f]?.bias||"undetermined";return <button key={f} className={"frame-row "+(f===frame?"selected":"")} onClick={()=>setFrame(f)}><b>{f}</b><span>{ROLES[i]}</span><strong className={tone(bias)}>{a?.issues[f]?"NO DATA":bias.toUpperCase()}</strong></button>;})}</div>
           <div className="thesis map-thesis">
-            <div className="thesis-head"><span className={"status-pill "+(healthy&&map?.source==="ai"?"green":"muted")}>{healthy&&map?.source==="ai"?"AI MARKUP":"STRUCTURE MAP"}</span><span className="muted">{current?.ai_auto_enabled?"AUTO ON":"MANUAL"}</span></div>
+            <div className="thesis-head"><span className={"status-pill "+(healthy&&map?.source==="ai"?"green":"muted")}>{healthy&&map?.source==="ai"?"AI APA MAP":"APA STRUCTURE MAP"}</span><span className="muted">{current?.ai_auto_enabled?"AUTO ON":"MANUAL"}</span></div>
             <h2 className={tone(healthy?map?.focus||"waiting":"unavailable")}>{!healthy?"Data unavailable":map?.focus==="buy"?"Buy watch":map?.focus==="sell"?"Sell watch":map?.focus==="both"?"Two-sided watch":"Wait for confirmation"}</h2>
-            {healthy&&map&&(["buy","sell"] as const).map(side=>{const z=map[side];return <div key={side} className={"watch-row "+side}><div><b>{side==="buy"?"BUY WATCH":"SELL WATCH"}</b><span>{z?.frame||"No valid zone"}</span></div>{z&&<><strong>{zoneRange(z,n=>fmt(n))}</strong><small>Invalidation {fmt(side==="buy"?z.lower:z.upper)}</small></>}</div>;})}
+            {healthy&&map&&<div className="plan-switch">{(["auto","buy","sell"] as const).map(v=><button className={planSide===v?"selected":""} key={v} onClick={()=>setPlanSide(v)}>{v==="auto"?"Auto":v==="buy"?"Buy plan":"Sell plan"}</button>)}</div>}
+            {healthy&&plan?<div className={"trade-plan "+plan.side}><div className="plan-title"><b>{plan.side.toUpperCase()} · {modelName(plan.model)}</b><span>{plan.source_frame}</span></div><small>{planStatus}</small><div className="plan-levels"><div><span>Potential entry</span><b className="entry-color">{fmt(plan.entry)}</b></div><div><span>Stop loss</span><b className="red">{fmt(plan.stop_loss)}</b></div>{plan.targets.map((t,i)=><div key={i}><span>TP{i+1} · {t.frame}</span><b className="green">{fmt(t.price)}</b></div>)}<div><span>Reward/risk to TP1</span><b>{plan.rr.toFixed(2)}R</b></div><div><span>M15 close invalidation</span><b>{fmt(plan.invalidation)}</b></div></div></div>:healthy&&<small>No complete structural entry/stop/target plan for this side.</small>}
+            {healthy&&map&&(["buy","sell"] as const).map(side=>{const z=map[side];return <div key={side} className={"watch-row "+side}><div><b>{side==="buy"?"BUY WATCH":"SELL WATCH"}</b><span>{z?.frame||"No valid zone"}</span></div>{z&&<><strong>{zoneRange(z,n=>fmt(n))}</strong><small>{modelName(z.kind)} · invalidation {fmt(side==="buy"?z.lower:z.upper)}</small></>}</div>;})}
             {healthy&&map?.major.length? <div className="major-list">{map.major.map(z=><div key={z.id}><span>{z.frame} {z.side==="buy"?"support":"resistance"}</span><b>{fmt(z.level)}</b></div>)}</div>:null}
-            {healthy&&setup&&<small className={tone(a?.status||"waiting")}>{statusText(a?.status||"waiting")} · {setup.side.toUpperCase()}</small>}
             {healthy&&map?.review_at&&<small>AI markup {clock(map.review_at)}</small>}
             {healthy&&map?.source!=="ai"&&<small>Chart-derived levels · awaiting AI selection</small>}
             <button className="refresh map-analyze" disabled={busy||!current?.ai_configured} onClick={()=>{setTab("ai");if(code){void analyze();}else{requestAnimationFrame(()=>{document.getElementById("ai-controls")?.scrollIntoView({behavior:"smooth",block:"nearest"});document.getElementById("analysis-code")?.focus();});}}}>{busy?"Analyzing…":"Analyze "+market}</button>
           </div>
         </aside>
       </div>
-      <section className="detail-panel"><div className="tabs">{(["analysis","journal","ai"] as const).map(t=><button key={t} className={tab===t?"selected":""} onClick={()=>setTab(t)}>{t==="analysis"?"Structure details":t==="journal"?"Setup journal":"AI chart markup"}</button>)}</div>
-      {tab==="analysis"&&<div className="detail-content"><div className="detail-grid">{FRAMES.map(f=>{const s=a?.frames[f],e=s?.events.at(-1),sw=s?.sweeps.at(-1);return <article key={f}><h3>{f} <span className={tone(s?.bias||"")}>{s?.bias||"—"}</span></h3><p>{a?.issues[f]||"Last break: "+(e?e.kind+" · "+e.direction+" @ "+fmt(e.broken_level):"—")}</p><p>Last sweep: {sw?sw.kind.replace("_"," ")+" @ "+fmt(sw.level):"—"}</p><p>Closed: {clock(s?.last_closed_time??undefined)}</p></article>;})}</div><p className="muted">Market catalog: {catalog||"Checking…"} · Rules v1: strict higher-timeframe alignment, M30 rejection, fresh M15 displacement. Provisional research methodology.</p></div>}
+      <section className="detail-panel"><div className="tabs">{(["analysis","journal","ai"] as const).map(t=><button key={t} className={tab===t?"selected":""} onClick={()=>setTab(t)}>{t==="analysis"?"Structure details":t==="journal"?"Legacy journal":"AI chart markup"}</button>)}</div>
+      {tab==="analysis"&&<div className="detail-content"><div className="detail-grid">{FRAMES.map(f=>{const s=a?.frames[f],e=s?.events.at(-1),sw=s?.sweeps.at(-1);return <article key={f}><h3>{f} <span className={tone(s?.bias||"")}>{s?.bias||"—"}</span></h3><p>{a?.issues[f]||"Last break: "+(e?e.kind+" · "+e.direction+" @ "+fmt(e.broken_level):"—")}</p><p>Last sweep: {sw?sw.kind.replace("_"," ")+" @ "+fmt(sw.level):"—"}</p><p>Closed: {clock(s?.last_closed_time??undefined)}</p></article>;})}</div><p className="muted">Market catalog: {catalog||"Checking…"} · APA-inspired v3: closed structural break, body retest, structural stop and opposing liquidity target. Provisional interpretation, not the creator’s verified complete rules.</p></div>}
       {tab==="journal"&&<div className="detail-content"><div className="table-wrap"><table><thead><tr><th>Market</th><th>Side</th><th>State</th><th>Invalidation</th><th>Recorded</th></tr></thead><tbody>{journal.map(e=><tr key={e.seq}><td>{e.symbol}</td><td className={tone(e.setup.side)}>{e.setup.side.toUpperCase()}</td><td className={tone(e.status)}>{statusText(e.status)}</td><td>{fmt(e.setup.invalidation)}</td><td>{clock(e.at)}</td></tr>)}</tbody></table></div>{!journal.length&&<p className="muted">No recorded setups yet. Waiting for qualifying conditions.</p>}</div>}
       {tab==="ai"&&<div className="detail-content ai-grid" id="ai-controls"><div><h3>Analyze chart</h3><label>Private analysis access code<input id="analysis-code" type="password" value={code} onChange={e=>setCode(e.target.value)} autoComplete="off" placeholder="Enter your private code"/></label><details><summary>Optional screenshot review</summary><label>Chart screenshots<input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e=>setImages(Array.from(e.target.files||[]))}/></label><small className="muted">Screenshot-only reviews are separate from verified live chart markings.</small><button className="refresh screenshot-button" disabled={busy||!current?.ai_configured||!images.length} onClick={()=>void analyze(true)}>Review screenshots</button></details><button className="refresh" disabled={busy||!current?.ai_configured} onClick={()=>void analyze()}>{busy?"Analyzing…":"Analyze "+market}</button>{!current?.ai_configured&&<p className="muted">AI is not configured on the server.</p>}{reviewError&&<p className="red" role="alert">{reviewError}</p>}</div><div className="markup-status"><h3>{marketReview?.mode==="screenshot_unverified"?"Screenshot observations":"Chart markup"}</h3>{marketReview?.mode==="screenshot_unverified"&&marketReview.review?<div>{Object.entries(marketReview.review).map(([k,v])=><div key={k} className="screenshot-line"><b>{k.replaceAll("_"," ")}</b><span>{v}</span></div>)}</div>:<><div className="map-indicator"><i className={healthy&&map?.source==="ai"?"green":"muted"}/> {healthy&&map?.source==="ai"?"AI markup applied to chart":"Chart-derived map displayed"}</div><small className="muted">Levels update on the chart. Watch zones are not confirmed entries.</small></>}</div></div>}
 
@@ -169,3 +198,4 @@ export default function Home(){
     </div>
   </main>;
 }
+
