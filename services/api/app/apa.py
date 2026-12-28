@@ -45,6 +45,29 @@ def target_levels(closed, frames):
     return out
 
 
+def r_targets(entry, stop, side, candidates, increment=None):
+    from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
+    risk=abs(Decimal(str(entry))-Decimal(str(stop)))
+    if risk<=0: return [],None
+    sign=1 if side=="buy" else -1
+    def distance(t): return (Decimal(str(t["price"]))-Decimal(str(entry)))*sign
+    valid=[t for t in candidates if distance(t)>0]
+    objective=next((min([t for t in valid if t["frame"]==frame],key=distance)
+                    for frame in ("H4","D1","H1") if any(t["frame"]==frame for t in valid)),None)
+    if objective is None: return [],None
+    full=int((distance(objective)/risk).to_integral_value(rounding=ROUND_FLOOR))
+    targets=[]
+    for r in range(1,min(full,30)+1):
+        price=Decimal(str(entry))+sign*r*risk
+        if increment and increment>0:
+            tick=Decimal(str(increment))
+            price=(price/tick).to_integral_value(rounding=ROUND_FLOOR if sign==1 else ROUND_CEILING)*tick
+        if price<=0 or (price-Decimal(str(entry)))*sign<=0: continue
+        targets.append({"price":float(price),"frame":objective["frame"],"at":objective["at"],
+                        "r":round(float((price-Decimal(str(entry)))*sign/risk),6)})
+    return targets,{**objective,"max_r":round(float(distance(objective)/risk),2),"capped":full>30}
+
+
 def plan_for(zone, targets, closed, m15_structure, now, ref, increment=None):
     side=zone["side"]; buy=side=="buy"
     entry=zone["upper"] if buy else zone["lower"]
@@ -62,12 +85,9 @@ def plan_for(zone, targets, closed, m15_structure, now, ref, increment=None):
     # reference too, so an already-passed target isn't presented as fresh.
     candidates=[x for x in targets if x["side"]==side and
                 (x["price"]>max(entry,ref) if buy else x["price"]<min(entry,ref))]
-    candidates.sort(key=lambda x:(x["price"] if buy else -x["price"],-x["known_at"]))
-    selected=[]
-    for x in candidates:
-        if all(abs(x["price"]-y["price"])>risk*0.15 for y in selected):
-            selected.append(x)
-        if len(selected)==2: break
+    # Use the nearest still-unbroken H4 objective, falling back to D1/H1.
+    # Each TP is a full 1R increment no farther than that structural ceiling.
+    selected, objective = r_targets(entry, stop, side, candidates, increment)
     if not selected: return None
     # A reaction must occur after the structural level became knowable and be recent.
     bars=closed["M15"]
@@ -87,12 +107,12 @@ def plan_for(zone, targets, closed, m15_structure, now, ref, increment=None):
     if trigger:
         # Don't advertise a completed historical target or stopped idea as a live trigger.
         following=[c for c in after if c["time"]>trigger["time"]]
-        if any(c["low"]<=stop or c["high"]>=selected[0]["price"] if buy else
-               c["high"]>=stop or c["low"]<=selected[0]["price"] for c in following):
+        if any(c["low"]<=stop or c["high"]>=selected[-1]["price"] if buy else
+               c["high"]>=stop or c["low"]<=selected[-1]["price"] for c in following):
             trigger=None; reaction=None
     status="trigger_observed" if trigger else "reaction" if reaction else "watch"
     return {"side":side,"model":zone["kind"],"source_frame":zone["frame"],"entry":entry,
             "stop_loss":stop,"invalidation":invalid,"targets":selected,
-            "rr":round(abs(selected[0]["price"]-entry)/risk,2),"status":status,
+            "rr":round(abs(selected[-1]["price"]-entry)/risk,2),"objective":objective,"status":status,
             "trigger_at":trigger["time"]+900 if trigger else None,
             "reaction_at":reaction["time"]+900 if reaction else None}
