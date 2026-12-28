@@ -2,12 +2,48 @@
 import asyncio
 import json
 import math
+import re
 from typing import Any
 import websockets
 
 DERIV_WS = "wss://api.derivws.com/trading/v1/options/ws/public"
 TIMEFRAMES = {"D1":86400,"H4":14400,"H1":3600,"M30":1800,"M15":900}
-SYMBOLS = {"V10":"R_10","V10 1S":"1HZ10V","V25":"R_25","V100":"R_100","V100S":"1HZ100V"}
+# Verified seed from the public Deriv active_symbols response. Discover additions at startup.
+SYMBOLS = {"V10":"R_10","V10 1S":"1HZ10V","V15S":"1HZ15V","V25":"R_25","V25S":"1HZ25V",
+           "V30S":"1HZ30V","V50":"R_50","V50S":"1HZ50V","V75":"R_75","V75S":"1HZ75V",
+           "V90S":"1HZ90V","V100":"R_100","V100S":"1HZ100V"}
+MARKET_META = {}
+def market_label(key):
+    match=re.fullmatch(r"V(\d+)\s*(?:1?S)?",key)
+    return "Volatility "+match.group(1)+(" (1s)" if key.endswith("S") else "") if match else key
+
+def volatility_catalog(rows):
+    found={}
+    for x in rows:
+        if not isinstance(x,dict) or x.get("market")!="synthetic_index" or x.get("is_trading_suspended"):
+            continue
+        name=x.get("underlying_symbol_name",x.get("display_name",""))
+        code=x.get("underlying_symbol",x.get("symbol"))
+        m=re.fullmatch(r"Volatility\s+(\d+)(?:\s*\(1s\))?\s+Index",name or "",re.I)
+        if not m or not isinstance(code,str) or not code:
+            continue
+        n=int(m.group(1)); fast="(1s)" in name.lower()
+        key="V10 1S" if n==10 and fast else f"V{n}"+("S" if fast else "")
+        try:
+            pip=float(x.get("pip_size") or 0)
+            if not math.isfinite(pip) or pip<=0: pip=None
+        except (ValueError,TypeError): pip=None
+        found[key]={"code":code,"name":name.removesuffix(" Index"),"speed":"1s" if fast else "standard","number":n,"pip":pip}
+    return dict(sorted(found.items(),key=lambda row:(row[1]["number"],row[1]["speed"]=="1s")))
+
+async def discover_volatility():
+    response=await _request({"active_symbols":"brief"})
+    rows=response.get("active_symbols")
+    if not isinstance(rows,list): raise MarketDataError("No active symbols returned")
+    found=volatility_catalog(rows)
+    if not found: raise MarketDataError("No standard or one-second Volatility indices returned")
+    return found
+
 
 class MarketDataError(RuntimeError):
     pass
@@ -72,7 +108,9 @@ async def tick_stream(on_tick,on_state):
                     raw=await asyncio.wait_for(ws.recv(),timeout=35)
                     msg=json.loads(raw)
                     if msg.get("error"):
-                        raise MarketDataError(msg["error"].get("message","Tick subscription failed"))
+                        if msg.get("req_id") in range(1,len(reverse)+1):
+                            continue
+                        raise MarketDataError("Tick connection failed")
                     t=msg.get("tick")
                     if isinstance(t,dict):
                         symbol=reverse.get(t.get("symbol") or t.get("underlying_symbol") or msg.get("echo_req",{}).get("ticks"))
@@ -87,3 +125,4 @@ async def tick_stream(on_tick,on_state):
             on_state("reconnecting")
             await asyncio.sleep(delay)
             delay=min(delay*2,60)
+
