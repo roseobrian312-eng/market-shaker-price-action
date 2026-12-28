@@ -3,11 +3,12 @@ import hashlib
 import json
 from statistics import median
 
-from app.structure import closed_candles, find_pivots
+from app.structure import closed_candles, find_pivots, analyse_structure
+from app.apa import structural_anchors, target_levels, plan_for
 
 FRAMES = {"D1":86400, "H4":14400, "H1":3600, "M30":1800, "M15":900}
 WEIGHT = {"D1":0.0, "H4":0.25, "H1":0.65, "M30":1.0}
-VERSION = 2
+VERSION = 3
 MAX_AGE = 6 * 3600
 
 def empty_catalog(symbol, now):
@@ -15,7 +16,7 @@ def empty_catalog(symbol, now):
             "candidates":[],"default":{"buy_zone_id":None,"sell_zone_id":None,"major_level_ids":[],"focus":"wait"},
             "signature":""}
 
-def build_catalog(symbol, history, now):
+def build_catalog(symbol, history, now, increment=None):
     catalog=empty_catalog(symbol, now)
     closed={f:closed_candles(history.get(f,[]),secs,now) for f,secs in FRAMES.items()}
     if any(len(c)<50 for c in closed.values()):
@@ -25,9 +26,12 @@ def build_catalog(symbol, history, now):
     if unit<=0:
         return catalog
     zones=[]
+    targets=target_levels(closed,FRAMES)
+    m15_structure=analyse_structure(closed["M15"],900,now)
     for frame in WEIGHT:
         candles=closed[frame]
         recent_pivots=find_pivots(candles[-100:])
+        anchors=structural_anchors(candles,FRAMES[frame],now)
         for p in find_pivots(candles)[-36:]:
             bar=candles[p.index]
             is_low=p.kind=="swing_low"
@@ -38,21 +42,50 @@ def build_catalog(symbol, history, now):
             # A closed break can turn former resistance into support (or vice versa).
             # This is a retest watch, not a confirmed reaction or entry.
             breached=next((i for i,c in enumerate(subsequent) if (c["close"]<p.price if is_low else c["close"]>p.price)),None)
-            kind="reaction"
+            anchor=anchors.get((p.time,side))
+            kind=anchor["kind"] if anchor else "structure_retest"
+            basis_time=anchor["basis_time"] if anchor else candles[p.confirmed_index]["time"]+FRAMES[frame]
             if breached is not None:
                 side="sell" if is_low else "buy"
+                basis_time=subsequent[breached]["time"]+FRAMES[frame]
                 subsequent=subsequent[breached+1:]
-                kind="retest"
+                kind="break_retest"
             if (side=="buy" and (ref<low or any(c["close"]<low for c in subsequent))) or (
                 side=="sell" and (ref>high or any(c["close"]>high for c in subsequent))):
+                continue
+            # Don't revive a watch after a closed M15 invalidation in the available
+            # history. Higher-frame lines alone can otherwise conceal a lower-frame break.
+            if any((c["close"]<=low if side=="buy" else c["close"]>=high)
+                   for c in closed["M15"] if c["time"]>=basis_time):
                 continue
             # Prefer nearby, meaningful higher-timeframe levels and bounded width.
             dist=max(low-ref,ref-high,0)
             touches=sum(1 for q in recent_pivots if q.kind==p.kind and abs(q.price-p.price)<=unit*0.25)
-            zones.append({"id":f"{frame}:{side}:{p.time}","side":side,"frame":frame,
-                "lower":low,"upper":high,"level":p.price,"at":p.time,
-                "touches":touches,"kind":kind,"watch_eligible":(high-low)<=2.5*unit,"distance":dist,
-                "score":dist/unit+WEIGHT[frame]+min((high-low)/unit,5)*0.10-min(touches,4)*0.10})
+            eligible=0<high-low<=2.5*unit
+            zone={"id":f"apa:{frame}:{side}:{p.time}:{kind}","side":side,"frame":frame,
+                "lower":low,"upper":high,"level":low if side=="buy" else high,"at":p.time,"basis_time":basis_time,
+                "body_level":high if side=="buy" else low,
+                "touches":touches,"kind":kind,"watch_eligible":eligible,"distance":dist,
+                "score":dist/unit+WEIGHT[frame]+min((high-low)/unit,5)*0.10-min(touches,4)*0.10-
+                    (0.35 if kind in ("invalidation_point","new_invalidation","break_retest") else 0)}
+            zone["plan"]=plan_for(zone,targets,closed,m15_structure,now,ref,increment) if eligible else None
+            if zone["plan"] is None: zone["score"]+=1.0
+            zones.append(zone)
+    # Hidden invalidation proxy: distinct adjacent, deeper structural anchor near a
+    # surviving break/retest on the same timeframe, not an arbitrary offset.
+    flips=[z for z in zones if z["kind"]=="break_retest"]
+    for z in zones:
+        if z["kind"]!="structure_retest": continue
+        for f in flips:
+            if z["side"]!=f["side"] or z["frame"]!=f["frame"] or abs(z["at"]-f["at"])>12*FRAMES[z["frame"]]:
+                continue
+            gap=f["lower"]-z["upper"] if z["side"]=="buy" else z["lower"]-f["upper"]
+            if 0<=gap<=unit*.65:
+                z["kind"]="hidden_invalidation"
+                z["id"]=z["id"].rsplit(":",1)[0]+":hidden_invalidation"
+                if z["plan"]: z["plan"]["model"]="hidden_invalidation"
+                z["score"]-=.15
+                break
     # A small candidate set, de-duplicating overlapping/near-identical levels.
     chosen=[]
     for side in ("buy","sell"):
@@ -84,7 +117,7 @@ def build_catalog(symbol, history, now):
     catalog["default"]={"buy_zone_id":buy["id"] if buy else None,
         "sell_zone_id":sell["id"] if sell else None,
         "major_level_ids":[z["id"] for z in majors if z],"focus":"wait"}
-    catalog["signature"]=hashlib.sha256(json.dumps(catalog["default"],sort_keys=True).encode()).hexdigest()[:16]
+    catalog["signature"]=hashlib.sha256(json.dumps({"default":catalog["default"],"version":VERSION},sort_keys=True).encode()).hexdigest()[:16]
     return catalog
 
 def validate_selection(catalog, selection):
@@ -135,9 +168,10 @@ def current_map(catalog, review, m15, now, bias=None):
                 after=[c for c in closed_candles(m15,900,now) if c["time"]+900>reviewed]
                 for key in ("buy","sell"):
                     z=fresh[key]
-                    if z and any(c["close"]<z["lower"] if key=="buy" else c["close"]>z["upper"] for c in after):
+                    if z and any(c["close"]<=z["lower"] if key=="buy" else c["close"]>=z["upper"] for c in after):
                         raise ValueError("Selected zone invalidated.")
                 return fresh
             except (ValueError,KeyError,TypeError):
                 pass
     return make_map(catalog,bias=bias)
+
