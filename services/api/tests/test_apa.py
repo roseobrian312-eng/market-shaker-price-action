@@ -23,16 +23,16 @@ class PlanTests(unittest.TestCase):
         p=plan_for(z,targets,{"M15":[]},{"events":[]},10000,95,.1)
         self.assertEqual(p["entry"],92)
         self.assertAlmostEqual(p["stop_loss"],89.9)
-        self.assertEqual([t["price"] for t in p["targets"]],[100,103])
+        self.assertEqual([t["price"] for t in p["targets"]],[94.1,96.2,98.3])
         self.assertEqual(p["status"],"watch")
-        self.assertEqual(p["rr"],3.81)
+        self.assertEqual(p["rr"],3.0)
     def test_sell_mirrored_and_no_fake_target(self):
         z={"side":"sell","lower":108,"upper":110,"frame":"H4","kind":"break_retest","at":0,"basis_time":0}
         targets=[{"side":"sell","price":p,"frame":"H1","at":0,"known_at":0} for p in (107,100,95)]
         p=plan_for(z,targets,{"M15":[]},{"events":[]},10000,105,.1)
         self.assertEqual(p["entry"],108)
         self.assertAlmostEqual(p["stop_loss"],110.1)
-        self.assertEqual([t["price"] for t in p["targets"]],[100,95])
+        self.assertEqual([t["price"] for t in p["targets"]],[105.9,103.8,101.7])
         self.assertIsNone(plan_for(z,[],{"M15":[]},{"events":[]},10000,105,.1))
     def test_reaction_is_not_confirmation_and_close_invalidates(self):
         z={"side":"buy","lower":90,"upper":92,"frame":"H1","kind":"break_retest","at":0,"basis_time":0}
