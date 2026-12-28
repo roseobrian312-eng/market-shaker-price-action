@@ -1,7 +1,7 @@
 """One independently running observer per API process."""
 import asyncio
 import time
-from app.market_data import get_candles, discover_volatility, tick_stream, SYMBOLS, MARKET_META, TIMEFRAMES
+from app.market_data import HistoryPool, discover_volatility, tick_stream, SYMBOLS, MARKET_META, TIMEFRAMES
 from app.strategy import evaluate
 from app.price_map import build_catalog, empty_catalog
 
@@ -16,7 +16,7 @@ class Monitor:
         self.tick_state="starting"
         self.catalog="pending"
         self.tasks=[]
-        self.limit=asyncio.Semaphore(6)
+        self.pool=HistoryPool(2)
         self.catalog_ready=asyncio.Event()
         self.last_attempt={}
 
@@ -31,6 +31,7 @@ class Monitor:
         for t in self.tasks:
             t.cancel()
         await asyncio.gather(*self.tasks,return_exceptions=True)
+        await self.pool.close()
 
     def on_state(self,state):
         self.tick_state=state
@@ -43,8 +44,7 @@ class Monitor:
     async def refresh(self,symbol,frame):
         self.last_attempt[(symbol,frame)]=int(time.time())
         try:
-            async with self.limit:
-                data=await get_candles(symbol,frame)
+            data=await self.pool.get(symbol,frame)
             self.history[symbol][frame]=data
             self.last_fetch[(symbol,frame)]=int(time.time())
             self.errors.pop((symbol,frame),None)
@@ -80,7 +80,7 @@ class Monitor:
                     analysis=evaluate(symbol,self.history[symbol],now)
                     for frame in TIMEFRAMES:
                         error=self.errors.get((symbol,frame))
-                        if error:
+                        if error and frame in analysis["issues"]:
                             analysis["issues"][frame]=error
                     if analysis["issues"]:
                         analysis.update(status="unavailable",setup=None,reason="Waiting for healthy market data on all five timeframes.")
