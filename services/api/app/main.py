@@ -13,6 +13,8 @@ from app.journal import Journal
 from app.monitor import Monitor
 from app.ai import AIReviewer, market_context
 from app.price_map import current_map, empty_catalog
+from app.signals import visible_signal, signal_watch, VERSION
+from app.backtest import Backtests
 
 @asynccontextmanager
 async def lifespan(app):
@@ -21,6 +23,7 @@ async def lifespan(app):
     reviewer=AIReviewer(journal)
     app.state.monitor=monitor
     app.state.reviewer=reviewer
+    app.state.backtests=Backtests()
     if settings.monitor_enabled:
         monitor.start()
     auto=asyncio.create_task(reviewer.auto_loop(monitor))
@@ -29,6 +32,7 @@ async def lifespan(app):
     finally:
         auto.cancel()
         await asyncio.gather(auto,return_exceptions=True)
+        await app.state.backtests.close()
         await monitor.stop()
         journal.db.close()
 
@@ -45,7 +49,7 @@ async def health(request:Request):
     m=request.app.state.monitor
     return {"status":"ok","tick_feed":m.tick_state,"catalog":m.catalog,"worker_enabled":settings.monitor_enabled,
             "ready_markets":sum(a.get("status")!="unavailable" for a in m.analysis.values()),
-            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":3,"market_count":len(SYMBOLS)}
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":3,"signal_method":VERSION,"market_count":len(SYMBOLS)}
 
 def workspace_map(monitor, reviewer, symbol, now):
     analysis=monitor.analysis.get(symbol,{})
@@ -54,13 +58,18 @@ def workspace_map(monitor, reviewer, symbol, now):
     return current_map(catalog,latest,monitor.history.get(symbol,{}).get("M15",[]),now,analysis.get("direction")),latest
 
 
-def market_watch(analysis, quote, chart_map):
+def market_watch(analysis, quote, chart_map, signal=None):
     # A stale feed or unresolved history must never advertise an actionable watch.
     if not analysis or analysis.get("status")=="loading":
         return "loading"
     if analysis.get("status")=="unavailable" or analysis.get("issues") or not quote or quote.get("stale"):
         return "unavailable"
+    tracked=signal_watch(signal)
+    if tracked: return tracked
     focus=chart_map.get("focus","wait")
+    if focus in ("buy","sell") and (chart_map.get(focus) or {}).get("plan",{}):
+        if chart_map[focus]["plan"].get("status") in ("reaction","trigger_observed"):
+            return focus+"_reaction"
     return focus if focus in ("buy","sell","both") else "wait"
 
 
@@ -77,7 +86,7 @@ async def markets(request:Request):
         rows.append({"key":s,"symbol":v,"name":MARKET_META.get(s,{}).get("name",market_label(s)),
                      "speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),
                      "pip":MARKET_META.get(s,{}).get("pip"),"quote":quote,"status":a.get("status","loading"),
-                     "direction":a.get("direction"),"watch":market_watch(a,quote,chart_map)})
+                     "direction":a.get("direction"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now))})
     return {"markets":rows,"timeframes":list(TIMEFRAMES),"tick_feed":m.tick_state,"catalog":m.catalog}
 
 
@@ -89,9 +98,23 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     result_map,latest=workspace_map(m,request.app.state.reviewer,symbol,int(time.time()))
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
-        "analysis":analytic,"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) else None,
+        "analysis":analytic,"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) else None,
         "price_increment":MARKET_META.get(symbol,{}).get("pip"),"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
+
+@app.post("/api/backtest")
+async def start_backtest(request:Request,symbol:str="V25",days:int=7,x_analysis_code:str=Header(default="")):
+    select(symbol)
+    if days not in (7,30): raise HTTPException(400,"Choose 7 or 30 days")
+    if settings.analysis_access_code and not hmac.compare_digest(x_analysis_code.encode(),settings.analysis_access_code.encode()):
+        raise HTTPException(403,"Valid private analysis access code required.")
+    return request.app.state.backtests.start(symbol,days,MARKET_META.get(symbol,{}).get("pip"))
+
+@app.get("/api/backtest")
+async def get_backtest(request:Request,symbol:str="V25",days:int=7):
+    select(symbol)
+    if days not in (7,30): raise HTTPException(400,"Choose 7 or 30 days")
+    return request.app.state.backtests.status(symbol,days)
 
 @app.get("/api/candles")
 async def candles(request:Request,symbol:str="V25",timeframe:str="M15",count:int=Query(300,ge=50,le=500)):
@@ -113,7 +136,7 @@ async def structure(request:Request,symbol:str="V25",timeframe:str="M15"):
 
 @app.get("/api/journal")
 async def journal(request:Request):
-    return {"events":request.app.state.monitor.journal.history()}
+    return {"events":request.app.state.monitor.journal.history(),"signals":request.app.state.monitor.signals.history()}
 
 @app.post("/api/ai/review")
 async def review(request:Request,x_analysis_code:str=Header(default="")):
