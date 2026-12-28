@@ -87,6 +87,65 @@ async def get_candles(symbol_key, timeframe, count=300):
                              "end":"latest","granularity":TIMEFRAMES[timeframe],"style":"candles"})
     return normalize_candles(response.get("candles"))
 
+class HistoryConnection:
+    """One reusable, sequential request channel. Avoid websocket handshake floods."""
+    def __init__(self):
+        self.ws=None
+        self.sequence=0
+        self.retry_at=0.0
+
+    async def close(self):
+        if self.ws is not None:
+            ws,self.ws=self.ws,None
+            try: await ws.close()
+            except Exception: pass
+
+    async def request(self,symbol,frame,count=300):
+        try:
+            pause=self.retry_at-asyncio.get_running_loop().time()
+            if pause>0: await asyncio.sleep(pause)
+            if self.ws is None:
+                self.ws=await websockets.connect(DERIV_WS,open_timeout=12,close_timeout=3)
+            self.sequence+=1
+            seq=self.sequence
+            await self.ws.send(json.dumps({"ticks_history":SYMBOLS[symbol],"count":count,"end":"latest",
+                                          "granularity":TIMEFRAMES[frame],"style":"candles","req_id":seq}))
+            async with asyncio.timeout(20):
+                while True:
+                    r=json.loads(await self.ws.recv())
+                    if r.get("req_id")!=seq:
+                        continue
+                    if r.get("error"):
+                        raise MarketDataError(r["error"].get("message","Deriv history error"))
+                    return normalize_candles(r.get("candles"))
+        except asyncio.CancelledError:
+            await self.close()
+            raise
+        except Exception as exc:
+            await self.close()
+            self.retry_at=asyncio.get_running_loop().time()+3
+            if isinstance(exc,MarketDataError): raise
+            raise MarketDataError(f"Deriv history connection unavailable: {type(exc).__name__}") from exc
+        finally:
+            # Pace history requests on each channel, even if responses return immediately.
+            await asyncio.sleep(.18)
+
+
+class HistoryPool:
+    def __init__(self,size=2):
+        self.connections=[HistoryConnection() for _ in range(size)]
+        self.available=asyncio.Queue()
+        for connection in self.connections: self.available.put_nowait(connection)
+
+    async def get(self,symbol,frame):
+        connection=await self.available.get()
+        try: return await connection.request(symbol,frame)
+        finally: self.available.put_nowait(connection)
+
+    async def close(self):
+        await asyncio.gather(*(c.close() for c in self.connections),return_exceptions=True)
+
+
 async def active_symbols():
     response=await _request({"active_symbols":"brief"})
     symbols=response.get("active_symbols")
