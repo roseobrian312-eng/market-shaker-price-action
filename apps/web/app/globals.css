@@ -54,3 +54,9 @@
 @media(max-width:600px){.replay-chart{height:330px}.backtest-controls label{flex:1}.backtest-controls input,.backtest-controls select{max-width:100%;width:100%}}
 .signal-values{max-height:320px;overflow:auto}
 .trade-plan .plan-levels{max-height:340px;overflow:auto}
+.research-notice{background:#142027;border:1px solid #38505a;border-left:3px solid #edb865;border-radius:7px;padding:11px;display:grid;gap:5px}
+.research-notice b{font-size:12px}.research-notice small,.research-comparison small{font-size:11px;line-height:1.5;color:#a6bccb}
+.backtest-controls select{max-width:230px}.research-comparison{padding:10px;border:1px solid #2b3945;border-radius:7px}
+.model-toolbar{display:flex;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap}
+.model-toolbar .plan-switch{margin:0;display:flex;width:auto}
+.model-toolbar small{color:#9aaaba}

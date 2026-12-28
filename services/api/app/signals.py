@@ -5,6 +5,7 @@ from app.price_map import build_catalog, make_map, FRAMES
 from app.structure import closed_candles, data_issue, analyse_structure
 
 VERSION="apa-r-v1"
+MANAGEMENTS=("ladder","fixed2","fixed3","fixed4","be1")
 WINDOW=299
 PENDING_BARS=24
 
@@ -33,8 +34,29 @@ def candidate(symbol, history, now, increment, catalog=None, direction=None):
     if not plan or not plan["targets"] or plan["status"]!="trigger_observed" or plan["trigger_at"]!=last:
         return None
     return {"id":f"{VERSION}:{symbol}:{zone['id']}:{last}","symbol":symbol,"side":direction,
-            "zone":deepcopy(zone),"plan":deepcopy(plan),"state":"ready","ready_at":last,
+            "zone":deepcopy(zone),"plan":deepcopy(plan),"method":VERSION,"state":"ready","ready_at":last,
             "filled_at":None,"closed_at":None,"last_checked":last,"hits":[],"net_r":None,"close_reason":None}
+
+def configure_management(signal,management="ladder"):
+    """Choose a complete execution policy before entry, never from outcomes."""
+    if not signal: return None
+    if management not in MANAGEMENTS: raise ValueError("Unsupported management")
+    targets=signal["plan"]["targets"]
+    if management.startswith("fixed"):
+        n=int(management[-1])
+        if len(targets)<n: return None # do not invent a target beyond structure
+        signal["plan"]["targets"]=targets[:n]
+        signal["plan"]["rr"]=round(targets[n-1]["r"],2)
+        signal["weights"]=[0.0]*(n-1)+[1.0]
+    else:
+        signal["weights"]=[1/len(targets)]*len(targets)
+    signal["management"]=management
+    return signal
+
+def realized_r(signal, stop_r):
+    p=signal["plan"]; k=len(signal["hits"]); n=len(p["targets"])
+    weights=signal.get("weights") or [1/n]*n
+    return round(sum(weights[i]*p["targets"][i]["r"] for i in range(k))+sum(weights[k:])*stop_r,6)
 
 def advance(signal, candle):
     """Process only a completed candle AFTER confirmation. Never assume intrabar ordering."""
@@ -44,7 +66,11 @@ def advance(signal, candle):
     if t!=signal["last_checked"]:
         signal.update(state="unresolved",closed_at=signal["last_checked"],close_reason="Missing M15 candle; outcome unknown")
         return signal
-    p=signal["plan"]; buy=signal["side"]=="buy"; entry=p["entry"]; stop=p["stop_loss"]
+    p=signal["plan"]; buy=signal["side"]=="buy"; entry=p["entry"]
+    # BE is activated only after TP1 was recognized on an earlier complete
+    # candle. We cannot assume that an intrabar target preceded an SL touch.
+    at_be=signal["state"]=="active" and signal.get("management")=="be1" and bool(signal["hits"])
+    stop=entry if at_be else p["stop_loss"]
     final=p["targets"][-1]["price"]
     touched=candle["low"]<=entry<=candle["high"]
     stop_hit=candle["low"]<=stop if buy else candle["high"]>=stop
@@ -64,9 +90,10 @@ def advance(signal, candle):
         if stop_hit: finish("loss","Stop reached on entry candle",-1.0)
         return signal
     if stop_hit:
-        n=len(p["targets"]); k=len(signal["hits"])
-        net=round((sum(p["targets"][i]["r"] for i in range(k))-(n-k))/n,6)
-        finish("win" if net>0 else "loss" if net<0 else "breakeven","Stop after partial exits" if k else "Stop loss",net)
+        k=len(signal["hits"])
+        net=realized_r(signal,0 if at_be else -1)
+        finish("win" if net>0 else "loss" if net<0 else "breakeven",
+               "Break-even stop after TP1" if at_be else ("Stop after target touch" if k else "Stop loss"),net)
         return signal
     for i,target in enumerate(p["targets"]):
         if i<len(signal["hits"]): continue
@@ -74,21 +101,23 @@ def advance(signal, candle):
             signal["hits"].append({"tp":i+1,"at":t,"price":target["price"]})
         else: break
     if len(signal["hits"])==len(p["targets"]):
-        finish("win","All targets reached",round(sum(x["r"] for x in p["targets"])/len(p["targets"]),6))
+        finish("win","All targets reached",realized_r(signal,0))
     return signal
 
 class SignalJournal:
-    def __init__(self, db):
-        self.db=db
-        self.db.execute("CREATE TABLE IF NOT EXISTS apa_signals(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,ready_at INTEGER NOT NULL,payload TEXT NOT NULL)")
+    def __init__(self, db, model=VERSION):
+        from app.refined import VERSION as V2
+        if model not in (VERSION,V2): raise ValueError("Unsupported signal journal")
+        self.db=db;self.model=model;self.table="apa_signals" if model==VERSION else "apa_signals_v2"
+        self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table}(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,ready_at INTEGER NOT NULL,payload TEXT NOT NULL)")
         self.db.commit()
     def history(self,limit=100):
-        return [json.loads(r[0]) for r in self.db.execute("SELECT payload FROM apa_signals ORDER BY ready_at DESC LIMIT ?",(limit,))]
+        return [json.loads(r[0]) for r in self.db.execute(f"SELECT payload FROM {self.table} ORDER BY ready_at DESC LIMIT ?",(limit,))]
     def latest(self,symbol):
-        row=self.db.execute("SELECT payload FROM apa_signals WHERE symbol=? ORDER BY ready_at DESC LIMIT 1",(symbol,)).fetchone()
+        row=self.db.execute(f"SELECT payload FROM {self.table} WHERE symbol=? ORDER BY ready_at DESC LIMIT 1",(symbol,)).fetchone()
         return json.loads(row[0]) if row else None
     def save(self,s):
-        self.db.execute("INSERT INTO apa_signals VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+        self.db.execute(f"INSERT INTO {self.table} VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
                         (s["id"],s["symbol"],s["ready_at"],json.dumps(s,allow_nan=False)))
         self.db.commit()
     def update(self,symbol,history,analysis,now,increment,catalog):
@@ -101,7 +130,9 @@ class SignalJournal:
                 if c["time"]>=previous["last_checked"]: advance(previous,c)
             if json.dumps(previous)!=before: self.save(previous)
             if previous["state"] in ("ready","active"): return previous
-        new=candidate(symbol,window,now,increment,catalog,analysis.get("direction"))
+        from app.refined import candidate_v2
+        fn=candidate if self.model==VERSION else candidate_v2
+        new=fn(symbol,window,now,increment,catalog,analysis.get("direction"))
         if new and (not previous or new["ready_at"]>previous["ready_at"]):
             self.save(new)
             return new

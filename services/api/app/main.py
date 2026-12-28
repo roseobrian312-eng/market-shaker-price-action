@@ -14,7 +14,7 @@ from app.monitor import Monitor
 from app.ai import AIReviewer, market_context
 from app.price_map import current_map, empty_catalog
 from app.signals import visible_signal, signal_watch, VERSION
-from app.backtest import Backtests
+from app.backtest import Backtests, MODELS, MANAGEMENTS
 
 @asynccontextmanager
 async def lifespan(app):
@@ -49,7 +49,7 @@ async def health(request:Request):
     m=request.app.state.monitor
     return {"status":"ok","tick_feed":m.tick_state,"catalog":m.catalog,"worker_enabled":settings.monitor_enabled,
             "ready_markets":sum(a.get("status")!="unavailable" for a in m.analysis.values()),
-            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":3,"signal_method":VERSION,"market_count":len(SYMBOLS)}
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
 
 def workspace_map(monitor, reviewer, symbol, now):
     analysis=monitor.analysis.get(symbol,{})
@@ -73,6 +73,12 @@ def market_watch(analysis, quote, chart_map, signal=None):
     return focus if focus in ("buy","sell","both") else "wait"
 
 
+def v2_market_watch(analysis,quote,signal=None):
+    if not analysis or analysis.get("status")=="loading": return "loading"
+    if analysis.get("status")=="unavailable" or analysis.get("issues") or not quote or quote.get("stale"): return "unavailable"
+    return signal_watch(signal) or analysis.get("research_v2",{}).get("watch","wait")
+
+
 @app.get("/api/markets")
 async def markets(request:Request):
     m=request.app.state.monitor
@@ -86,7 +92,8 @@ async def markets(request:Request):
         rows.append({"key":s,"symbol":v,"name":MARKET_META.get(s,{}).get("name",market_label(s)),
                      "speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),
                      "pip":MARKET_META.get(s,{}).get("pip"),"quote":quote,"status":a.get("status","loading"),
-                     "direction":a.get("direction"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now))})
+                     "direction":a.get("direction"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
+                     "research_watch":v2_market_watch(a,quote,visible_signal(m.refined_signals.latest(s),now))})
     return {"markets":rows,"timeframes":list(TIMEFRAMES),"tick_feed":m.tick_state,"catalog":m.catalog}
 
 
@@ -98,23 +105,25 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     result_map,latest=workspace_map(m,request.app.state.reviewer,symbol,int(time.time()))
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
-        "analysis":analytic,"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) else None,
+        "analysis":analytic,"research_signal":visible_signal(m.refined_signals.latest(symbol),int(time.time())),"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) else None,
         "price_increment":MARKET_META.get(symbol,{}).get("pip"),"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
 @app.post("/api/backtest")
-async def start_backtest(request:Request,symbol:str="V25",days:int=7,x_analysis_code:str=Header(default="")):
+async def start_backtest(request:Request,symbol:str="V25",days:int=7,model:str=VERSION,management:str="ladder",offset:int=0,x_analysis_code:str=Header(default="")):
     select(symbol)
-    if days not in (7,30): raise HTTPException(400,"Choose 7 or 30 days")
+    if days not in (7,30) or offset not in (0,days): raise HTTPException(400,"Choose a recent or preceding 7/30-day period")
+    if model not in MODELS or management not in MANAGEMENTS: raise HTTPException(400,"Unsupported research model or exit policy")
     if settings.analysis_access_code and not hmac.compare_digest(x_analysis_code.encode(),settings.analysis_access_code.encode()):
         raise HTTPException(403,"Valid private analysis access code required.")
-    return request.app.state.backtests.start(symbol,days,MARKET_META.get(symbol,{}).get("pip"))
+    return request.app.state.backtests.start(symbol,days,MARKET_META.get(symbol,{}).get("pip"),model,management,offset)
 
 @app.get("/api/backtest")
-async def get_backtest(request:Request,symbol:str="V25",days:int=7):
+async def get_backtest(request:Request,symbol:str="V25",days:int=7,model:str=VERSION,management:str="ladder",offset:int=0):
     select(symbol)
-    if days not in (7,30): raise HTTPException(400,"Choose 7 or 30 days")
-    return request.app.state.backtests.status(symbol,days)
+    if days not in (7,30) or offset not in (0,days): raise HTTPException(400,"Choose a recent or preceding 7/30-day period")
+    if model not in MODELS or management not in MANAGEMENTS: raise HTTPException(400,"Unsupported research model or exit policy")
+    return request.app.state.backtests.status(symbol,days,model,management,offset)
 
 @app.get("/api/candles")
 async def candles(request:Request,symbol:str="V25",timeframe:str="M15",count:int=Query(300,ge=50,le=500)):
@@ -136,7 +145,7 @@ async def structure(request:Request,symbol:str="V25",timeframe:str="M15"):
 
 @app.get("/api/journal")
 async def journal(request:Request):
-    return {"events":request.app.state.monitor.journal.history(),"signals":request.app.state.monitor.signals.history()}
+    return {"events":request.app.state.monitor.journal.history(),"signals":request.app.state.monitor.signals.history(),"research_signals":request.app.state.monitor.refined_signals.history()}
 
 @app.post("/api/ai/review")
 async def review(request:Request,x_analysis_code:str=Header(default="")):

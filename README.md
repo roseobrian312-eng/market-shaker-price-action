@@ -104,3 +104,48 @@ Market data: Deriv public WebSocket. Charts: TradingView Lightweight Charts™ (
 - Historical replay: select one market and trailing 7/30 days, run with the private access code. History is fetched from public Deriv candles with warm-up and validated for gaps. Replay passes only closed, then-visible candles into the same signal and outcome functions. It does not reconstruct discretionary prior AI selections or future price events. Backtests are single-flight, bounded, in-memory cached for one hour; a server restart discards replay cache.
 - Simulated position assumes equal size across targets, original SL remains for unclosed portions, stops win ambiguous intrabar events, targets on entry candle are not credited. Net R is the average of target R and remaining stop R. Closed net-positive / net-negative / flat outcomes count as wins / losses / break-even; unfilled, active and unresolved outcomes are separate and excluded from win rate. Account simulation applies risk to current closed equity per setup and excludes commissions, spreads, slippage, lot restrictions, margin and open P/L. These are hypothetical research results only.
 - Telegram box copies an individual number or a rich/plain signal. Formatting support depends on Telegram client. Native copy buttons require a bot-sent inline keyboard; the app produces the Bot API payload but does not send anything or need a bot token.
+
+## V2 experimental structural-retest research (2026-12-28)
+
+The public [LowKeyFX APA overview](https://lowkeyfx.com/apa-strategy) describes
+filtering real vs fake structures with two timeframes. It does not specify a
+complete mechanical entry/exit recipe. V2 is a separate, **unverified research
+interpretation**, not the exact LowKeyFX system. The user requested the public
+methodology with unverified rules labeled. No model is promoted based on the
+observed win rate.
+
+- D1, H4 and H1 must align. Reject generic structural zones; use a specific
+  invalidation, new/hidden invalidation, or break/retest anchor.
+- Require directional M30 rejection of that zone using a completed candle,
+  then a fresh completed M15 displacement through a confirmed swing.
+- Enter only on a subsequent retest of the actual broken M15 price; stop beyond
+  the full rejection extreme plus a tick; require at least 2 complete R before
+  the selected opposing structure objective. Exact thresholds/anchor selection
+  are our research hypotheses, not authenticated LowKeyFX rules.
+- The V1 baseline remains the default display. V2 paper test has its own
+  market badges, live chart, confirmations, frozen entry/SL/TPs, and SQLite
+  journal. Both track in parallel. No orders are placed.
+- Replay allows equal-allocation 1R target ladder, full exit at 2R/3R/4R
+  where structure permits, or equal ladder with break-even after TP1 on a
+  later completed candle. Compare using the same historical window; live
+  journals retain ladder management. Missing bars invalidate the outcome;
+  stop wins ambiguous candles and the fill candle receives no target credit.
+
+### Initial historical diagnostic (not a performance claim)
+
+Real Deriv OHLC data; V10, V25, V75 and V50S; two non-overlapping 30-day
+windows, ending 2026-11-28 16:45 UTC and 2026-12-28 16:45 UTC.
+Aggregate closed trades across the four independently simulated markets:
+
+| Model / policy | Earlier closed | Earlier wins | Earlier net R | Recent closed | Recent wins | Recent net R |
+|---|---:|---:|---:|---:|---:|---:|
+| V1 ladder | 16 | 3 | -1.98 | 30 | 3 | -21.01 |
+| V2 ladder | 8 | 2 | -3.00 | 14 | 1 | -10.37 |
+| V2 fixed 2R | 10 | 3 | -1.00 | 14 | 2 | -8.00 |
+
+No tested entry/exit policy was profitable in aggregate in both windows.
+Samples are small and do not cover all available markets. Gross results omit
+spread, fees, slippage, margin, and lot-size constraints. Realized net R
+reflects the selected exit policy rather than simply touching TP1. Neither
+V1 nor V2 is validated for trading. The research modes should remain paper
+tracking until rule fidelity and independent validation improve.

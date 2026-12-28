@@ -1,7 +1,7 @@
 import type { PricePlan, Zone } from "./price-map";
 
 export type Signal = {
-  id:string;symbol:string;side:"buy"|"sell";zone:Zone;plan:PricePlan;
+  id:string;symbol:string;method?:string;management?:string;side:"buy"|"sell";zone:Zone;plan:PricePlan;
   state:"ready"|"active"|"win"|"loss"|"breakeven"|"expired"|"invalidated"|"unresolved";
   ready_at:number;filled_at:number|null;closed_at:number|null;last_checked:number;
   hits:{tp:number;at:number;price:number}[];net_r:number|null;close_reason:string|null;
@@ -9,9 +9,9 @@ export type Signal = {
 export const signalStatus=(s:Signal)=>s.state==="ready"?s.side.toUpperCase()+" READY":s.state==="active"?s.side.toUpperCase()+" ACTIVE":s.state==="win"?"WIN":s.state==="loss"?"LOSS":s.state==="breakeven"?"BREAK EVEN":s.state.toUpperCase();
 export const priceText=(n:number)=>n.toLocaleString("en-US",{useGrouping:false,maximumFractionDigits:8});
 export function signalMessage(market:string,plan:PricePlan,signal:Signal|null){
-  const header=market+" · "+(signal?signalStatus(signal):plan.side.toUpperCase()+" WATCH — UNCONFIRMED");
+  const header=(signal?.method==="apa-structure-v2"?"V2 PAPER TEST · ":"")+market+" · "+(signal?signalStatus(signal):plan.side.toUpperCase()+" WATCH — UNCONFIRMED");
   const values=[["Entry",priceText(plan.entry)],["SL",priceText(plan.stop_loss)],...plan.targets.map((t,i)=>["TP"+(i+1),priceText(t.price)])];
-  return {header,values,text:[header,...values.map(([label,value])=>label+": "+value),"Research setup · conditional retest"].join("\n")};
+  return {header,values,text:[header,...values.map(([label,value])=>label+": "+value),"Experimental research setup · conditional retest"].join("\n")};
 }
 export function botPayload(market:string,plan:PricePlan,signal:Signal|null){
   const {text,values}=signalMessage(market,plan,signal);

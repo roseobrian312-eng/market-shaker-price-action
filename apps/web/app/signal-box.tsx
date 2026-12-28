@@ -12,7 +12,7 @@ export function SignalBox({market,plan,signal}:{market:string;plan:PricePlan;sig
   async function richCopy(){
     try{
       const safe=(s:string)=>s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
-      const html="<b>"+safe(header)+"</b><br>"+values.map(([l,v])=>safe(l)+": <code>"+safe(v)+"</code>").join("<br>")+"<br>Research setup · conditional retest";
+      const html="<b>"+safe(header)+"</b><br>"+values.map(([l,v])=>safe(l)+": <code>"+safe(v)+"</code>").join("<br>")+"<br>Experimental research setup · conditional retest";
       if(typeof ClipboardItem==="undefined")throw new Error("Plain fallback");
       await navigator.clipboard.write([new ClipboardItem({"text/plain":new Blob([text],{type:"text/plain"}),"text/html":new Blob([html],{type:"text/html"})})]);
       setFeedback("Signal copied · monospace where supported");
