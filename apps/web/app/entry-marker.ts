@@ -3,17 +3,18 @@ import type { PricePlan } from "./price-map";
 type Arrow = {time:number;position:"aboveBar"|"belowBar";shape:"arrowUp"|"arrowDown";color:string;text:string;size:number};
 
 /**
- * Both API event timestamps describe completed M15 candle closes.
+ * API event timestamps describe closes of the model execution candle.
  * A future/unobserved retest is deliberately never placed on a past candle.
- * On higher timeframes the exact M15 trigger isn't visible, so use M15.
+ * On other timeframes the exact trigger is not inferred.
  */
 export function entryArrow(plan:PricePlan|null, focus:string|undefined, frame:string,
                            candleTimes:ReadonlySet<number>, asOf:number|undefined):Arrow|null {
-  if(!plan || frame!=="M15" || !asOf || plan.status==="watch")return null;
+  if(!plan || frame!==(plan.entry_frame||"M15") || !asOf || plan.status==="watch")return null;
+  const seconds=frame==="M1"?60:frame==="M5"?300:900;
   const triggered=plan.status==="trigger_observed"&&!!plan.trigger_at;
   const close=triggered?plan.trigger_at:plan.reaction_at;
-  if(!close || close>asOf || close%900!==0)return null;
-  const time=close-900;
+  if(!close || close>asOf || close%seconds!==0)return null;
+  const time=close-seconds;
   if(!candleTimes.has(time))return null;
   const buy=plan.side==="buy", label=buy?"BUY":"SELL";
   const aligned=triggered&&(focus===plan.side||focus==="both");

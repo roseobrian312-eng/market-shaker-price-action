@@ -7,17 +7,19 @@ from app.market_data import HistoryConnection
 from app.signals import VERSION, WINDOW, candidate, advance, configure_management, MANAGEMENTS
 from app.refined import candidate_v2, VERSION as V2
 from app.advanced import candidate_v3, VERSION as V3
-MODELS=(VERSION,V2,V3)
+from app.liquidity import MODELS as V4_MODELS, frame_for, needed, candidate_closed, FRAMES_V4
+MODELS=(VERSION,V2,V3,*V4_MODELS)
 from app.price_map import FRAMES
 from app.structure import analyse_structure
 
 async def history_for(symbol,frame,start,end,connection):
-    seconds=FRAMES[frame]
+    seconds=FRAMES_V4[frame]
     first=(start//seconds)*seconds-WINDOW*seconds
     cursor=end-1
     rows={}
     for _ in range(16):
         page=await connection.request(symbol,frame,5000,end=str(cursor))
+        if cursor<time.time()-60*86400: await asyncio.sleep(2.3)
         for c in page:
             if first<=c["time"] and c["time"]+seconds<=end and c["time"]%seconds==0:
                 old=rows.get(c["time"])
@@ -37,21 +39,24 @@ async def history_for(symbol,frame,start,end,connection):
 
 def replay(symbol,history,start,end,increment,model=VERSION,management="ladder",candidate_cache=None):
     if model not in MODELS or management not in MANAGEMENTS: raise ValueError("Unsupported experimental model")
-    entry_model={VERSION:candidate,V2:candidate_v2,V3:candidate_v3}[model]
-    times={f:[c["time"]+FRAMES[f] for c in history[f]] for f in FRAMES}
+    v4=model in V4_MODELS
+    entry_model=None if v4 else {VERSION:candidate,V2:candidate_v2,V3:candidate_v3}[model]
+    frames=needed(model) if v4 else FRAMES
+    execution=frame_for(model); seconds=FRAMES_V4[execution]
+    times={f:[c["time"]+frames[f] for c in history[f]] for f in frames}
     results=[];active=None;bias_cache={};feature_cache={}
-    for c in history["M15"]:
-        now=c["time"]+900
+    for c in history[execution]:
+        now=c["time"]+seconds
         if not start<now<=end: continue
         if active and active["state"] in ("ready","active"):
             advance(active,c)
             if active["state"] in ("ready","active"): continue
         context={}
-        for f in FRAMES:
+        for f in frames:
             idx=bisect_right(times[f],now)
             context[f]=history[f][max(0,idx-WINDOW):idx]
         side=None
-        if model!=V3:
+        if model not in (V3,*V4_MODELS):
             biases=[]
             for f in ("D1","H4"):
                 stamp=context[f][-1]["time"] if context[f] else None
@@ -64,8 +69,15 @@ def replay(symbol,history,start,end,increment,model=VERSION,management="ladder",
         if candidate_cache is not None and key in candidate_cache:
             new=deepcopy(candidate_cache[key])
         else:
-            new=entry_model(symbol,context,now,increment,cache=feature_cache) if model==V3 else entry_model(symbol,context,now,increment,direction=side)
+            if v4:
+                # Fetched history is contiguous and prevalidated. All windows
+                # are sliced on candle CLOSE, so no look-ahead is possible.
+                # Direct callers still need minimum warmup for each frame.
+                new=candidate_closed(symbol,context,increment,model,feature_cache) if all(len(context[f])>=50 and context[f][-1]["time"]+frames[f]==now//frames[f]*frames[f] for f in frames) else None
+            else:
+                new=entry_model(symbol,context,now,increment,cache=feature_cache) if model==V3 else entry_model(symbol,context,now,increment,direction=side)
             if candidate_cache is not None: candidate_cache[key]=deepcopy(new)
+        if len(feature_cache)>12000: feature_cache.clear()
         if new and management!="ladder": new=configure_management(new,management)
         if new:
             active=new;results.append(active)
@@ -77,7 +89,7 @@ def replay(symbol,history,start,end,increment,model=VERSION,management="ladder",
     gross_win=sum(s["net_r"] for s in closed if s["net_r"]>0)
     gross_loss=-sum(s["net_r"] for s in closed if s["net_r"]<0)
     return {"status":"complete","symbol":symbol,"method":model,"management":management,"start":start,"end":end,
-            "trades":results,"candles":[c for c in history["M15"] if start-48*900<=c["time"]<end],
+            "trades":results,"execution_frame":execution,"candles":[c for c in history[execution] if start-48*seconds<=c["time"]<end],
             "summary":{"signals":len(results),"filled":sum(s["filled_at"] is not None for s in results),
                        "closed":len(closed),"wins":wins,"losses":losses,"breakeven":len(closed)-wins-losses,
                        "win_rate":round(100*wins/len(closed),2) if closed else None,
@@ -127,16 +139,19 @@ class Backtests:
                 _,start,end,history=cached
             else:
                 end=int(time.time())//900*900-offset*86400;start=end-days*86400
+                history={}
+            frames=needed(model) if model in V4_MODELS else FRAMES
+            missing=[f for f in frames if f not in history]
+            if missing:
                 con=HistoryConnection()
                 try:
-                    history={}
-                    for f in FRAMES:
+                    for f in missing:
                         self.results[key]={"status":"running","message":f"Loading {f} historical candles…"}
                         history[f]=await history_for(symbol,f,start,end,con)
                 finally:
                     await con.close()
-                self.histories[history_key]=(time.time(),start,end,history)
-                if len(self.histories)>4: self.histories.pop(next(iter(self.histories)))
+            self.histories[history_key]=(time.time(),start,end,history)
+            if len(self.histories)>4: self.histories.pop(next(iter(self.histories)))
             self.results[key]={"status":"running","message":"Replaying closed candles through the selected research rules…"}
             result=await asyncio.to_thread(replay,symbol,history,start,end,increment,model,management)
             result["computed_at"]=int(time.time())

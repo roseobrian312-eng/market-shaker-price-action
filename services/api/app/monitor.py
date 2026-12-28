@@ -7,6 +7,8 @@ from app.price_map import build_catalog, empty_catalog
 from app.signals import SignalJournal, context
 from app.refined import VERSION as V2, watch_v2
 from app.advanced import VERSION as V3, watch_v3
+from app.liquidity import A as V4, watch_v4
+from app.structure import closed_candles, data_issue, analyse_structure
 
 class Monitor:
     def __init__(self,journal):
@@ -14,6 +16,8 @@ class Monitor:
         self.signals=SignalJournal(journal.db)
         self.refined_signals=SignalJournal(journal.db,V2)
         self.advanced_signals=SignalJournal(journal.db,V3)
+        self.liquidity_signals=SignalJournal(journal.db,V4)
+        self.v4_stamps={}
         self.history={s:{} for s in SYMBOLS}
         self.quotes={}
         self.last_fetch={}
@@ -98,6 +102,34 @@ class Monitor:
                     analysis["research_v2"]=watch_v2(analysis,analysis["price_catalog"],window,now) if not analysis["issues"] else {"watch":"unavailable","zone":None,"reason":"Waiting for complete data."}
                     self.advanced_signals.update(symbol,window,analysis,now,MARKET_META.get(symbol,{}).get("pip"),analysis["price_catalog"])
                     analysis["research_v3"]=watch_v3(symbol,window,now) if not analysis["issues"] else {"watch":"unavailable","zone":None,"major":[],"structure":{},"reason":"Waiting for complete data."}
+                    # Lower execution frames are independent; an M1 history failure
+                    # cannot disable M5 V4 or any legacy model.
+                    execution_issues={}
+                    for frame,sec in (("M5",300),("M1",60)):
+                        raw=self.history[symbol].get(frame,[])
+                        issue=data_issue(raw,sec,now)
+                        if not issue:
+                            completed=closed_candles(raw,sec,now)
+                            if not completed or completed[-1]["time"]+sec!=now//sec*sec:
+                                issue="Latest completed candle is loading"
+                        if issue:execution_issues[frame]=self.errors.get((symbol,frame),issue)
+                        analysis["frames"][frame]=analyse_structure(raw,sec,now,left=2,right=2)
+                    analysis["execution_issues"]=execution_issues
+                    if not analysis["issues"] and "M5" not in execution_issues:
+                        full={**window,"M5":closed_candles(self.history[symbol]["M5"],300,now)[-299:]}
+                        stamp=tuple((f,b[-1]["time"]) for f,b in full.items() if b)
+                        if self.v4_stamps.get(symbol)!=stamp:
+                            try:
+                                self.liquidity_signals.update(symbol,full,analysis,now,MARKET_META.get(symbol,{}).get("pip"),None)
+                                analysis["research_v4"]=watch_v4(symbol,full,now)
+                                self.v4_stamps[symbol]=stamp
+                            except Exception:
+                                analysis["research_v4"]={"watch":"unavailable","zone":None,"major":[],"structure":{},"reason":"V4 engine unavailable; retrying."}
+                        else:
+                            analysis["research_v4"]=self.analysis.get(symbol,{}).get("research_v4") or watch_v4(symbol,full,now)
+                    else:
+                        self.v4_stamps.pop(symbol,None)
+                        analysis["research_v4"]={"watch":"unavailable","zone":None,"major":[],"structure":{},"reason":"Waiting for fresh M5 and higher-timeframe data."}
                     self.analysis[symbol]=analysis
                 except Exception as exc:
                     self.analysis[symbol]={"symbol":symbol,"as_of":now,"status":"unavailable",

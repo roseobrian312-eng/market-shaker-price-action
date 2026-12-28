@@ -61,10 +61,11 @@ def realized_r(signal, stop_r):
 def advance(signal, candle):
     """Process only a completed candle AFTER confirmation. Never assume intrabar ordering."""
     if signal["state"] not in ("ready","active"): return signal
+    seconds=signal.get("execution_seconds",900)
     t=candle["time"]
     if t<signal["last_checked"]: return signal
     if t!=signal["last_checked"]:
-        signal.update(state="unresolved",closed_at=signal["last_checked"],close_reason="Missing M15 candle; outcome unknown")
+        signal.update(state="unresolved",closed_at=signal["last_checked"],close_reason="Missing execution candle; outcome unknown")
         return signal
     p=signal["plan"]; buy=signal["side"]=="buy"; entry=p["entry"]
     # BE is activated only after TP1 was recognized on an earlier complete
@@ -76,9 +77,9 @@ def advance(signal, candle):
     stop_hit=candle["low"]<=stop if buy else candle["high"]>=stop
     invalid=candle["close"]<=p["invalidation"] if buy else candle["close"]>=p["invalidation"]
     final_hit=candle["high"]>=final if buy else candle["low"]<=final
-    signal["last_checked"]=t+900
+    signal["last_checked"]=t+seconds
     def finish(state,reason,net=None):
-        signal.update(state=state,close_reason=reason,closed_at=t+900,net_r=net)
+        signal.update(state=state,close_reason=reason,closed_at=t+seconds,net_r=net)
     if signal["state"]=="ready":
         if p.get("entry_mode")=="next_open":
             # Known open of the very next candle; no retrospective entry at
@@ -104,10 +105,12 @@ def advance(signal, candle):
             signal.update(plan=test["plan"],weights=test["weights"],management=policy,state="active",filled_at=t)
             if stop_hit:finish("loss","Stop reached on entry candle",-1.0)
             return signal
+        if signal.get("execution_seconds") and (candle["open"]<=stop if buy else candle["open"]>=stop):
+            finish("invalidated","Retest candle opened beyond the stop");return signal
         if not touched:
             if invalid or stop_hit: finish("invalidated","Invalidated before entry")
             elif final_hit: finish("expired","First target reached without a retest" if signal.get("cancel_on_first_target") else "Objective reached without a retest")
-            elif t+900-signal["ready_at"]>=signal.get("pending_bars",PENDING_BARS)*900: finish("expired","Retest window expired" if signal.get("pending_bars") else "No retest within 6 hours")
+            elif t+seconds-signal["ready_at"]>=signal.get("pending_bars",PENDING_BARS)*seconds: finish("expired","Retest window expired" if signal.get("pending_bars") else "No retest within 6 hours")
             return signal
         signal.update(state="active",filled_at=t)
         # Stop wins competing entry-bar events; no TP credited on fill candle.
@@ -132,7 +135,8 @@ class SignalJournal:
     def __init__(self, db, model=VERSION):
         from app.refined import VERSION as V2
         from app.advanced import VERSION as V3
-        tables={VERSION:"apa_signals",V2:"apa_signals_v2",V3:"apa_signals_v3"}
+        from app.liquidity import A
+        tables={VERSION:"apa_signals",V2:"apa_signals_v2",V3:"apa_signals_v3",A:"apa_signals_v4"}
         if model not in tables: raise ValueError("Unsupported signal journal")
         self.db=db;self.model=model;self.table=tables[model]
         self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table}(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,ready_at INTEGER NOT NULL,payload TEXT NOT NULL)")
@@ -149,17 +153,25 @@ class SignalJournal:
     def update(self,symbol,history,analysis,now,increment,catalog):
         previous=self.latest(symbol)
         if analysis["issues"]: return previous
+        from app.liquidity import A, candidate_v4
         window=context(history,now)
+        execution="M5" if self.model==A else "M15"
+        if self.model==A:
+            window["M5"]=closed_candles(history.get("M5",[]),300,now)[-WINDOW:]
+            if data_issue(window["M5"],300,now):return previous
         if previous and previous["state"] in ("ready","active"):
             before=json.dumps(previous)
-            for c in window["M15"]:
+            for c in window[execution]:
                 if c["time"]>=previous["last_checked"]: advance(previous,c)
             if json.dumps(previous)!=before: self.save(previous)
             if previous["state"] in ("ready","active"): return previous
         from app.refined import candidate_v2, VERSION as V2
         from app.advanced import candidate_v3, VERSION as V3
-        fn={VERSION:candidate,V2:candidate_v2,V3:candidate_v3}[self.model]
-        new=fn(symbol,window,now,increment,catalog,analysis.get("direction"))
+        if self.model==A:
+            new=candidate_v4(symbol,window,now,increment)
+        else:
+            fn={VERSION:candidate,V2:candidate_v2,V3:candidate_v3}[self.model]
+            new=fn(symbol,window,now,increment,catalog,analysis.get("direction"))
         if new and (not previous or new["ready_at"]>previous["ready_at"]):
             self.save(new)
             return new

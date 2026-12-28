@@ -7,7 +7,7 @@ from typing import Any
 import websockets
 
 DERIV_WS = "wss://api.derivws.com/trading/v1/options/ws/public"
-TIMEFRAMES = {"D1":86400,"H4":14400,"H1":3600,"M30":1800,"M15":900}
+TIMEFRAMES = {"D1":86400,"H4":14400,"H1":3600,"M30":1800,"M15":900,"M5":300,"M1":60}
 # Verified seed from the public Deriv active_symbols response. Discover additions at startup.
 SYMBOLS = {"V10":"R_10","V10 1S":"1HZ10V","V15S":"1HZ15V","V25":"R_25","V25S":"1HZ25V",
            "V30S":"1HZ30V","V50":"R_50","V50S":"1HZ50V","V75":"R_75","V75S":"1HZ75V",

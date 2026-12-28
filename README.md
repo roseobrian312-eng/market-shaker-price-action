@@ -152,7 +152,7 @@ tracking until rule fidelity and independent validation improve.
 
 ## V3 — independent advanced price-action paper research
 
-V3 is the default **display/research** mode. V1 and V2 remain selectable and keep their original journals and replay rules. This is an independent mechanical interpretation of advanced price action, not LowKeyFX's verified proprietary method and not a signal service proven to be profitable.
+V3 remains available as a separate **display/research** mode. V1 and V2 remain selectable and keep their original journals and replay rules. This is an independent mechanical interpretation of advanced price action, not LowKeyFX's verified proprietary method and not a signal service proven to be profitable.
 
 - **External structure:** closed D1 and H4 swings (4-left/4-right pivots) and H1/M30 swings (3-left/3-right); a closed break promotes the actual intervening protected high/low. A minor countertrend break or wick-only excursion does not flip the external trend. D1 supplies context, H4 determines the external direction, and a counter-D1 H4 setup needs H1 external agreement.
 - **Sweep/reclaim model:** first sweep and close back through a known, unconsumed H1/M30 swing within the favorable half of the H4 protected dealing range. Within four M15 candles, require a directional close breaking a 2-left/2-right internal pivot known *before* the sweep. Enter only on a later retest of that exact internal level (expires after eight M15 bars or if TP1 trades without a retest).
@@ -160,3 +160,56 @@ V3 is the default **display/research** mode. V1 and V2 remain selectable and kee
 - Both routes require a directional close with body at least half the candle range, stop beyond the actual sweep/rejection extreme (one verified tick if available), and at least 2R room to the first still-untouched opposing H1/H4/D1 swing. Targets are full 1R increments up to the structural ceiling (nearest H4 objective, D1/H1 fallback). Chart displays protected levels, liquidity and actual entry markers; Telegram copy explicitly says paper research, with estimated next-open price until filled. No order execution.
 - Backtest permits the third preceding 7/30-day window. Every model has its own persistent paper journal, and all five existing exit policies remain selectable. Live paper management retains the original equal allocation ladder. Replay is OHLC-only, conservative stop first and no TP credit on the entry candle. Outcomes omit costs, spreads, slippage, volume constraints and margin. Recent, preceding and third periods are evaluated independently; the oldest window can have shorter daily warm-up if historical availability is limited.
 - Rule design was revised during diagnostic testing to distinguish a sweep from a confirmed breakout retest. Do not interpret any tested windows as a pristine final out-of-sample validation, or promote using a small sample. Further forward paper tracking is required.
+
+## V4 — liquidity sweep and lower-timeframe confirmation (paper research)
+
+Default **display** is V4-A. V1–V3 retain their own rules and journals. The
+V4 variants implement the user's sweep-first workflow with provisional, fully
+specified mechanics; they are not certified LowKeyFX rules or order-book data.
+
+- D1/H4 external context and H1/M30/D1/H4 confirmed swing liquidity are
+  derived from completed candles. Both sides may be watched; higher-timeframe
+  bias labels continuation/countertrend rather than blocking all reversals.
+  The levels are OHLC liquidity proxies, not known stop orders. An earlier
+  breach consumes a level; no reuse of previously swept liquidity.
+- A first wick breach of a known pool must reclaim the level on a closed M5
+  candle within three M5 bars. A subsequent close back outside the pool or a
+  new sweep extreme invalidates that observation. Within 12 M5 bars of the
+  first breach, price must close directionally through a 2-left/2-right M5
+  internal pivot already confirmed **before** the sweep (body at least half
+  the candle range). The first crossing is used, never a later recross.
+- V4-A: next M5 open after confirmation. V4-B: first retest of the broken
+  M5 level. V4-C: three-candle M5 imbalance on confirmation; midpoint retest.
+  B/C expire after six M5 bars or TP1 before fill. V4-D: first M1 touch of
+  the broken M5 level within 30 minutes of M5 confirmation must reject in
+  the setup direction; fill at the next M1 open. B/C/D are backtest-only
+  hypotheses; live research tracks A, using the existing equal-allocation
+  target ladder and independent SQLite journal.
+- Stop beyond the sweep extreme (one verified quote increment when available),
+  at least two complete R before the nearest still-untouched opposing
+  H1/H4/D1 swing; ladder to the H4 objective, D1/H1 fallback. Freeze objective
+  at confirmation; next-open fill uses actual candle open and revalidates
+  risk/room. Entry outcome is only recognized after the fill candle closes,
+  never backdated from an unfinished candle. No automatic order execution.
+- Exact M5/M1 chart markers, M5 sweep/shift and actual simulated entry, separate
+  market statuses, Telegram copy and outcome chart. M1/M5 data failures are
+  independent of legacy engine health; M5 is mandatory for V4 live.
+- Replay preserves the selected execution interval (M5 A/B/C, M1 D, M15 V1–V3)
+  and only uses then-closed frames. Costs, slippage, spread, lot sizes and
+  margin remain excluded. A stop takes priority in ambiguous OHLC candles,
+  and no target credit is allowed on the entry candle. Research only.
+
+### Fixed historical V4 diagnostic
+
+The Backtest panel includes a separate frozen historical audit (all 13
+advertised Volatility indices, ending 2026-12-28 at 19:15 UTC). The 7-day
+window covers all four variants; the 30-day window covers V4-A/B/C and
+V1–V3. V4-D's 30-day replay is available on demand per market, but was not
+part of this audit. Data uses Deriv public OHLC, 299 closed candles of warm-up
+per frame and continuity checks. The seven-day window overlaps the last
+seven days of the 30-day window. Both ladder and fixed-2R policies were
+chosen before the runs; no transaction costs are included. Each market is
+simulated independently with one open/pending setup at any time.
+See `apps/web/app/v4-audit.json` for per-market counts, gross R and summary.
+Do not treat the audit as out-of-sample validation, a recommendation, or
+a portfolio equity curve. No model was promoted to live trading.

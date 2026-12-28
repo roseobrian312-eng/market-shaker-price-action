@@ -24,3 +24,11 @@ test("no future candle, absent candle, pending setup or inferred higher timefram
 test("watch labels display separately from feed",()=>{
  assert.equal(watchLabel("buy"),"Buy watch");assert.equal(watchLabel("sell"),"Sell watch");assert.equal(watchLabel("wait"),"Wait");assert.equal(watchLabel("unavailable"),"Data unavailable");
 });
+test("V4 confirmation uses the exact closed M5 or M1 candle, never M15",()=>{
+ const m5={...plan,entry_frame:"M5",trigger_at:3900};
+ assert.equal(entryArrow(m5,"buy","M5",new Set([3600,3900]),3900).time,3600);
+ assert.equal(entryArrow(m5,"buy","M15",new Set([3000]),3900),null);
+ const m1={...plan,entry_frame:"M1",trigger_at:3960};
+ assert.equal(entryArrow(m1,"buy","M1",new Set([3900,3960]),3960).time,3900);
+ assert.equal(entryArrow(m1,"buy","M1",new Set([3900]),3959),null);
+});
