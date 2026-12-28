@@ -1,6 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
-import {createChart,createSeriesMarkers,CandlestickSeries,ColorType,LineStyle,type UTCTimestamp,type ISeriesPrimitive,type IPrimitivePaneView,type IPrimitivePaneRenderer,type SeriesAttachedParameter,type ISeriesApi,type Time,type SeriesMarker} from "lightweight-charts";
+import {createChart,createSeriesMarkers,CandlestickSeries,ColorType,LineStyle,type AutoscaleInfoProvider,type UTCTimestamp,type ISeriesPrimitive,type IPrimitivePaneView,type IPrimitivePaneRenderer,type SeriesAttachedParameter,type ISeriesApi,type Time,type SeriesMarker} from "lightweight-charts";
 import {priceText,signalStatus,simulate,type Signal} from "./signals";
 import audit from "./v4-audit.json";
 type Candle={time:number;open:number;high:number;low:number;close:number};
@@ -36,7 +36,7 @@ class PositionOverlay implements ISeriesPrimitive<Time>{
   paneViews(){return [this.view];}
   attached(_p:SeriesAttachedParameter<Time>){}
 }
-export function ReplayChart({candles,signal}:{candles:Candle[];signal:Signal}){
+export function ReplayChart({candles,signal,fitLevels=true}:{candles:Candle[];signal:Signal;fitLevels?:boolean}){
   const host=useRef<HTMLDivElement>(null);
   useEffect(()=>{
     if(!host.current||!candles.length)return;
@@ -46,23 +46,30 @@ export function ReplayChart({candles,signal}:{candles:Candle[];signal:Signal}){
     const p=signal.plan, buy=signal.side==="buy";
     const markerTimes=new Set(candles.map(c=>c.time));
     const marks:SeriesMarker<UTCTimestamp>[]=[];
-    function mark(t:number,text:string,color:string,shape:"arrowUp"|"arrowDown"|"circle"|"square"){
-      if(markerTimes.has(t))marks.push({time:t as UTCTimestamp,position:buy?"belowBar":"aboveBar",shape,color,text,size:1.2});
+    function mark(t:number,text:string,color:string,shape:"arrowUp"|"arrowDown"|"circle"|"square",opposite=false,size=1.2){
+      if(markerTimes.has(t))marks.push({time:t as UTCTimestamp,position:(buy!==opposite)?"belowBar":"aboveBar",shape,color,text,size});
     }
     const seconds=signal.execution_seconds||900;
     if(p.confirmation?.sweep_at!=null){const stamp=p.confirmation.sweep_at;mark(stamp,"SWEEP","#edb865","circle");}
     if(p.confirmation?.swept_level!=null)series.createPriceLine({title:"SWEPT LIQ",price:p.confirmation.swept_level,color:"#edb865",lineWidth:1,lineStyle:LineStyle.Dotted,axisLabelVisible:true});
-    mark(signal.ready_at-seconds,"M5 SHIFT · READY","#edb865",buy?"arrowUp":"arrowDown");
-    if(signal.filled_at!==null)mark(signal.filled_at,buy?"BUY ENTRY":"SELL ENTRY",buy?"#35c69a":"#f07a84",buy?"arrowUp":"arrowDown");
+    mark(signal.ready_at-seconds,seconds===300?"M5 SHIFT · READY":"READY","#edb865","square",true,1.05);
+    if(signal.filled_at!==null)mark(signal.filled_at,buy?"BUY ENTRY":"SELL ENTRY",buy?"#35c69a":"#f07a84",buy?"arrowUp":"arrowDown",false,1.7);
     for(const hit of signal.hits)mark(hit.at,"TP"+hit.tp+" ✓","#35c69a","circle");
     if(signal.closed_at!==null)mark(signal.closed_at-seconds,signalStatus(signal),signal.state==="loss"?"#f07a84":"#b2c5d2","square");
     createSeriesMarkers(series,marks.sort((a,b)=>Number(a.time)-Number(b.time)));
     for(const [name,price,color] of [["ENTRY",p.entry,"#61bceb"],["SL",p.stop_loss,"#ed7480"],...p.targets.map((t,i)=>["TP"+(i+1)+" · "+(i+1)+"R",t.price,"#39cfa0"]),...(p.objective?[["TARGET LIQ",p.objective.price,"#a79ad5"]]:[])] as [string,number,string][])series.createPriceLine({title:name,price,color,lineWidth:1,lineStyle:LineStyle.Solid,axisLabelVisible:true});
+    if(fitLevels){
+      const values=[p.entry,p.stop_loss,...p.targets.map(t=>t.price),...(p.objective?[p.objective.price]:[])];
+      series.applyOptions({autoscaleInfoProvider:((original)=>{
+        const base=original();if(!base?.priceRange)return base;
+        return {...base,priceRange:{minValue:Math.min(base.priceRange.minValue,...values),maxValue:Math.max(base.priceRange.maxValue,...values)}};
+      }) as AutoscaleInfoProvider});
+    }
     series.attachPrimitive(new PositionOverlay(series,chart,signal));
     const from=Math.max(candles[0].time,signal.ready_at-20*seconds),to=Math.min(candles.at(-1)!.time,(signal.closed_at||signal.last_checked)+20*seconds);
     chart.timeScale().setVisibleRange({from:from as UTCTimestamp,to:to as UTCTimestamp});
     return()=>chart.remove();
-  },[candles,signal]);
+  },[candles,signal,fitLevels]);
   return <div className="replay-chart" ref={host}/>;
 }
 export function BacktestPanel({api,market,code,setCode}:{api:string;market:string;code:string;setCode:(v:string)=>void}){
