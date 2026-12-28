@@ -12,6 +12,7 @@ from app.structure import analyse_structure
 from app.journal import Journal
 from app.monitor import Monitor
 from app.ai import AIReviewer, market_context
+from app.price_map import current_map, empty_catalog
 
 @asynccontextmanager
 async def lifespan(app):
@@ -31,7 +32,7 @@ async def lifespan(app):
         await monitor.stop()
         journal.db.close()
 
-app=FastAPI(title="Market Shaker Price Action API",version="0.2.0",lifespan=lifespan)
+app=FastAPI(title="Market Shaker Price Action API",version="0.3.0",lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
                    allow_methods=["GET","POST"],allow_headers=["Content-Type","X-Analysis-Code"])
 
@@ -43,7 +44,8 @@ def select(symbol,frame=None):
 async def health(request:Request):
     m=request.app.state.monitor
     return {"status":"ok","tick_feed":m.tick_state,"catalog":m.catalog,"worker_enabled":settings.monitor_enabled,
-            "ready_markets":sum(a.get("status")!="unavailable" for a in m.analysis.values())}
+            "ready_markets":sum(a.get("status")!="unavailable" for a in m.analysis.values()),
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":2}
 
 @app.get("/api/markets")
 async def markets(request:Request):
@@ -57,8 +59,13 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     select(symbol,timeframe)
     m=request.app.state.monitor
     a=m.analysis.get(symbol,{"status":"loading","reason":"Loading market history…","frames":{},"setup":None,"issues":{}})
+    latest=request.app.state.reviewer.latest(symbol)
+    catalog=a.get("price_catalog") or empty_catalog(symbol,int(time.time()))
+    analytic={k:v for k,v in a.items() if k!="price_catalog"}
+    result_map=current_map(catalog,latest,m.history[symbol].get("M15",[]),int(time.time()),a.get("direction"))
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
-        "analysis":a,"latest_ai":request.app.state.reviewer.latest(symbol),"error":m.errors.get((symbol,timeframe)),
+        "analysis":analytic,"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)),
+        "ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
 @app.get("/api/candles")
