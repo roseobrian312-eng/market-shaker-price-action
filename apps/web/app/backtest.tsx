@@ -1,0 +1,96 @@
+"use client";
+import {useEffect,useRef,useState} from "react";
+import {createChart,createSeriesMarkers,CandlestickSeries,ColorType,LineStyle,type UTCTimestamp,type ISeriesPrimitive,type IPrimitivePaneView,type IPrimitivePaneRenderer,type SeriesAttachedParameter,type ISeriesApi,type Time,type SeriesMarker} from "lightweight-charts";
+import {priceText,signalStatus,simulate,type Signal} from "./signals";
+type Candle={time:number;open:number;high:number;low:number;close:number};
+type Result={status:string;message?:string;symbol?:string;start?:number;end?:number;method?:string;trades?:Signal[];candles?:Candle[];summary?:{signals:number;filled:number;closed:number;wins:number;losses:number;breakeven:number;win_rate:number|null;unfilled:number;open:number;total_r:number}};
+const money=(n:number)=>n.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:2});
+const time=(x:number|null|undefined)=>x!=null?new Date(x*1000).toLocaleString():"—";
+const outcome=(s:Signal)=>signalStatus(s)+(s.hits.length?" · TP1"+(s.hits.length>1?"–TP"+s.hits.length:"")+" reached":"");
+class PositionOverlay implements ISeriesPrimitive<Time>{
+  constructor(private series:ISeriesApi<"Candlestick">,private chart:ReturnType<typeof createChart>,private signal:Signal){}
+  private view:IPrimitivePaneView={renderer:()=>({draw:(target:Parameters<IPrimitivePaneRenderer["draw"]>[0])=>{
+    const {signal,series,chart}=this;
+    if(signal.filled_at===null)return;
+    const x1=chart.timeScale().timeToCoordinate(signal.filled_at as UTCTimestamp);
+    const last=signal.closed_at?signal.closed_at-900:signal.last_checked-900;
+    const x2=chart.timeScale().timeToCoordinate(last as UTCTimestamp);
+    const y=series.priceToCoordinate(signal.plan.entry),stop=series.priceToCoordinate(signal.plan.stop_loss),tp=series.priceToCoordinate(signal.plan.targets.at(-1)!.price);
+    if(x1===null||x2===null||y===null||stop===null||tp===null)return;
+    target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
+      const x=Math.max(0,Math.min(x1,x2)),w=Math.max(6,Math.min(mediaSize.width,Math.max(x1,x2)+4)-x);
+      for(const [end,color] of [[stop,"rgba(240,122,132,.24)"],[tp,"rgba(53,198,154,.20)"]] as const){
+        const top=Math.max(0,Math.min(y,end)),bottom=Math.min(mediaSize.height,Math.max(y,end));
+        if(bottom>top){ctx.fillStyle=color;ctx.fillRect(x,top,w,bottom-top);}
+      }
+      ctx.font="bold 12px system-ui";ctx.fillStyle="#cad9e5";ctx.fillText(outcome(signal),Math.max(4,x+5),Math.max(14,Math.min(mediaSize.height-6,y-7)));
+    });
+  }}),zOrder:()=>"normal"};
+  paneViews(){return [this.view];}
+  attached(_p:SeriesAttachedParameter<Time>){}
+}
+function ReplayChart({candles,signal}:{candles:Candle[];signal:Signal}){
+  const host=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!host.current||!candles.length)return;
+    const chart=createChart(host.current,{autoSize:true,layout:{background:{type:ColorType.Solid,color:"#101820"},textColor:"#9aaaba",attributionLogo:true},grid:{vertLines:{color:"#202a35"},horzLines:{color:"#202a35"}},timeScale:{timeVisible:true,secondsVisible:false}});
+    const series=chart.addSeries(CandlestickSeries,{upColor:"#2fbe97",downColor:"#ee747e",borderVisible:false,wickUpColor:"#2fbe97",wickDownColor:"#ee747e",priceFormat:{type:"price",precision:6,minMove:.000001}});
+    series.setData(candles.map(c=>({...c,time:c.time as UTCTimestamp})));
+    const p=signal.plan, buy=signal.side==="buy";
+    const markerTimes=new Set(candles.map(c=>c.time));
+    const marks:SeriesMarker<UTCTimestamp>[]=[];
+    function mark(t:number,text:string,color:string,shape:"arrowUp"|"arrowDown"|"circle"|"square"){
+      if(markerTimes.has(t))marks.push({time:t as UTCTimestamp,position:buy?"belowBar":"aboveBar",shape,color,text,size:1.2});
+    }
+    mark(signal.ready_at-900,"READY","#edb865",buy?"arrowUp":"arrowDown");
+    if(signal.filled_at!==null)mark(signal.filled_at,buy?"BUY ENTRY":"SELL ENTRY",buy?"#35c69a":"#f07a84",buy?"arrowUp":"arrowDown");
+    for(const hit of signal.hits)mark(hit.at,"TP"+hit.tp+" ✓","#35c69a","circle");
+    if(signal.closed_at!==null)mark(signal.closed_at-900,signalStatus(signal),signal.state==="loss"?"#f07a84":"#b2c5d2","square");
+    createSeriesMarkers(series,marks.sort((a,b)=>Number(a.time)-Number(b.time)));
+    for(const [name,price,color] of [["ENTRY",p.entry,"#61bceb"],["SL",p.stop_loss,"#ed7480"],...p.targets.map((t,i)=>["TP"+(i+1),t.price,"#39cfa0"])] as [string,number,string][])series.createPriceLine({title:name,price,color,lineWidth:1,lineStyle:LineStyle.Solid,axisLabelVisible:true});
+    series.attachPrimitive(new PositionOverlay(series,chart,signal));
+    const from=Math.max(candles[0].time,signal.ready_at-20*900),to=Math.min(candles.at(-1)!.time,(signal.closed_at||signal.last_checked)+20*900);
+    chart.timeScale().setVisibleRange({from:from as UTCTimestamp,to:to as UTCTimestamp});
+    return()=>chart.remove();
+  },[candles,signal]);
+  return <div className="replay-chart" ref={host}/>;
+}
+export function BacktestPanel({api,market,code,setCode}:{api:string;market:string;code:string;setCode:(v:string)=>void}){
+  const [days,setDays]=useState(7),[result,setResult]=useState<Result>({status:"idle"}),[running,setRunning]=useState(false),[selected,setSelected]=useState<string|null>(null),[refresh,setRefresh]=useState(0);
+  const [balance,setBalance]=useState("200"),[risk,setRisk]=useState("5");
+  const url=api+"/api/backtest?symbol="+encodeURIComponent(market)+"&days="+days;
+  useEffect(()=>{
+    setSelected(null);
+    const c=new AbortController();let timer:ReturnType<typeof setTimeout>;
+    async function poll(){
+      try{const r=await fetch(url,{signal:c.signal,cache:"no-store"});if(!r.ok)throw new Error("Replay request failed");const value:Result=await r.json();if(c.signal.aborted)return;setResult(value);if(value.status==="running")timer=setTimeout(poll,2000);}
+      catch(e){if(!c.signal.aborted)setResult({status:"error",message:String(e)});}
+    }
+    void poll();return()=>{c.abort();clearTimeout(timer);};
+  },[url,refresh]);
+  async function run(){
+    setRunning(true);setResult({status:"running",message:"Starting replay…"});
+    try{
+      const r=await fetch(url,{method:"POST",headers:{"X-Analysis-Code":code}}),value=await r.json();
+      if(!r.ok)throw new Error(value.detail||"Replay failed");setResult(value);if(value.status==="running"||value.status==="complete")setRefresh(x=>x+1);
+    }catch(e){setResult({status:"error",message:e instanceof Error?e.message:String(e)});}
+    finally{setRunning(false);}
+  }
+  const trades=result.trades||[],summary=result.summary;
+  const chosen=trades.find(s=>s.id===selected)||trades.find(t=>t.filled_at!==null)||trades[0];
+  const valid=balance.trim()!==""&&Number(balance)>0&&Number.isFinite(Number(balance))&&risk.trim()!==""&&Number(risk)>=0&&Number(risk)<=100;
+  const simulation=valid?simulate(trades,Number(balance),Number(risk)):null;
+  return <div className="detail-content backtest-panel">
+    <div className="backtest-controls"><div><h3>APA historical replay · {market}</h3><small className="muted">Same deterministic entry and invalidation rules as tracked live setups.</small></div><label>Period<select value={days} onChange={e=>{setResult({status:"idle"});setDays(Number(e.target.value));}}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option></select></label><label>Private analysis code<input type="password" value={code} onChange={e=>setCode(e.target.value)} placeholder="Access code"/></label><button className="refresh" disabled={running||result.status==="running"} onClick={()=>void run()}>{result.status==="running"?"Replaying…":"Run backtest"}</button></div>
+    {result.message&&<p className={result.status==="error"?"red":"muted"} role="status">{result.message}</p>}
+    {summary&&result.status==="complete"&&<>
+      <small className="muted">{time(result.start)} – {time(result.end)} · {result.method} · closed M15 candles</small>
+      <div className="backtest-stats">{[["Signals",summary.signals],["Filled",summary.filled],["Wins",summary.wins],["Losses",summary.losses],["Break even",summary.breakeven],["Win rate",summary.win_rate==null?"—":summary.win_rate+"%"],["Open / pending",summary.open],["Total realized R",summary.total_r+"R"]].map(([label,value])=><div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
+      <div className="backtest-calculator"><div><h3>Hypothetical account calculator</h3><div className="calc-inputs"><label>Starting balance (USD)<input type="number" min="1" value={balance} onChange={e=>setBalance(e.target.value)}/></label><label>Risk per setup (%)<input type="number" min="0" max="100" step=".5" value={risk} onChange={e=>setRisk(e.target.value)}/></label></div></div>
+      <div className="calc-result"><small>Ending balance</small><strong>{simulation?money(simulation.equity):"—"}</strong><small>Net P/L · {simulation?money(simulation.profit):"—"}</small><small>Closed-trade drawdown · {simulation?simulation.maxDrawdown.toFixed(2)+"%":"—"}</small></div></div>
+      <small className="muted">Equal risk allocation across all targets; unhit portions retain original SL. Risk compounds on closed setups; one open setup per market. Stops take priority in an ambiguous candle, and no target credit on the entry candle. No spreads, fees, slippage, minimum lot sizes, margin or open P/L modeled. Unfilled and unresolved outcomes excluded from win rate. Historical simulation, not an expected return.</small>
+      {chosen&&result.candles&&<><div className="replay-title"><h3>{chosen.side.toUpperCase()} · {outcome(chosen)}</h3><span>{time(chosen.filled_at??chosen.ready_at)} · {chosen.net_r===null?"Unclosed":chosen.net_r+"R"}</span></div><ReplayChart candles={result.candles} signal={chosen}/></>}
+      {trades.length?<div className="table-wrap"><table><thead><tr><th>Confirmed</th><th>Side</th><th>Entry</th><th>SL</th><th>Outcome</th><th>Realized R</th><th>Chart</th></tr></thead><tbody>{[...trades].reverse().map(t=><tr key={t.id}><td>{time(t.ready_at)}</td><td className={t.side==="buy"?"green":"red"}>{t.side.toUpperCase()}</td><td>{priceText(t.plan.entry)}</td><td>{priceText(t.plan.stop_loss)}</td><td className={t.state==="win"?"green":t.state==="loss"?"red":"muted"}>{outcome(t)}</td><td>{t.net_r??"—"}</td><td><button className="refresh" onClick={()=>setSelected(t.id)}>View</button></td></tr>)}</tbody></table></div>:<p className="muted">No qualifying confirmed setups in this period. No performance estimate available.</p>}
+    </>}
+  </div>;
+}
