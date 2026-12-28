@@ -1,7 +1,7 @@
 """One independently running observer per API process."""
 import asyncio
 import time
-from app.market_data import get_candles, active_symbols, tick_stream, SYMBOLS, TIMEFRAMES
+from app.market_data import get_candles, discover_volatility, tick_stream, SYMBOLS, MARKET_META, TIMEFRAMES
 from app.strategy import evaluate
 from app.price_map import build_catalog, empty_catalog
 
@@ -16,10 +16,16 @@ class Monitor:
         self.tick_state="starting"
         self.catalog="pending"
         self.tasks=[]
-        self.limit=asyncio.Semaphore(4)
+        self.limit=asyncio.Semaphore(6)
+        self.catalog_ready=asyncio.Event()
+        self.last_attempt={}
 
     def start(self):
-        self.tasks=[asyncio.create_task(self.scan_loop()),asyncio.create_task(tick_stream(self.on_tick,self.on_state))]
+        self.tasks=[asyncio.create_task(self.scan_loop()),asyncio.create_task(self.watch_ticks())]
+
+    async def watch_ticks(self):
+        await self.catalog_ready.wait()
+        await tick_stream(self.on_tick,self.on_state)
 
     async def stop(self):
         for t in self.tasks:
@@ -35,6 +41,7 @@ class Monitor:
             self.quotes[symbol]={"price":quote,"time":epoch}
 
     async def refresh(self,symbol,frame):
+        self.last_attempt[(symbol,frame)]=int(time.time())
         try:
             async with self.limit:
                 data=await get_candles(symbol,frame)
@@ -46,11 +53,16 @@ class Monitor:
 
     async def scan_loop(self):
         try:
-            available=await active_symbols()
-            missing=[s for s,code in SYMBOLS.items() if code not in available]
-            self.catalog="Available" if not missing else "Unverified symbols: "+", ".join(missing)
+            found=await discover_volatility()
+            # Only request symbols actually advertised by the data feed.
+            SYMBOLS.clear(); SYMBOLS.update({k:v["code"] for k,v in found.items()})
+            MARKET_META.clear(); MARKET_META.update(found)
+            self.history={s:{} for s in SYMBOLS}
+            self.catalog=f"Available · {len(SYMBOLS)} volatility indices"
         except Exception:
-            self.catalog="Catalog unavailable; candle requests will be retried"
+            self.catalog="Catalog unavailable; using previously verified volatility indices"
+        finally:
+            self.catalog_ready.set()
         while True:
             now=int(time.time())
             jobs=[]
@@ -59,7 +71,7 @@ class Monitor:
                     last=self.last_fetch.get((symbol,frame),0)
                     # Refresh near each candle close, and refresh current candle periodically.
                     boundary=now//seconds*seconds
-                    if not last or ((now>=boundary+5) and last<boundary+5) or now-last>=min(seconds,300):
+                    if now-self.last_attempt.get((symbol,frame),0)>=25 and (not last or ((now>=boundary+5) and last<boundary+5) or now-last>=min(seconds,300)):
                         jobs.append(self.refresh(symbol,frame))
             await asyncio.gather(*jobs)
             now=int(time.time())
@@ -73,7 +85,7 @@ class Monitor:
                     if analysis["issues"]:
                         analysis.update(status="unavailable",setup=None,reason="Waiting for healthy market data on all five timeframes.")
                     self.journal.update(analysis,self.history[symbol].get("M15",[]),now)
-                    analysis["price_catalog"]=empty_catalog(symbol,now) if analysis["issues"] else build_catalog(symbol,self.history[symbol],now)
+                    analysis["price_catalog"]=empty_catalog(symbol,now) if analysis["issues"] else build_catalog(symbol,self.history[symbol],now,MARKET_META.get(symbol,{}).get("pip"))
                     self.analysis[symbol]=analysis
                 except Exception as exc:
                     self.analysis[symbol]={"symbol":symbol,"as_of":now,"status":"unavailable",
@@ -98,3 +110,4 @@ class Monitor:
                 c["low"]=min(c["low"],q["price"])
                 c["close"]=q["price"]
         return data
+
