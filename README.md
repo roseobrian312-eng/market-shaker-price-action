@@ -213,3 +213,30 @@ simulated independently with one open/pending setup at any time.
 See `apps/web/app/v4-audit.json` for per-market counts, gross R and summary.
 Do not treat the audit as out-of-sample validation, a recommendation, or
 a portfolio equity curve. No model was promoted to live trading.
+
+### V4.1 — selective liquidity (paper research)
+
+V4.1 is a separate, independent hypothesis; V4-A/B/C/D remain unchanged for
+comparison. H4 external protected structure establishes direction; if counter to
+D1, H1 must agree. A higher-frame pivot is not enough by itself. A pool qualifies
+only after confirmed external prominence with departure (12-bar lookback,
+1.5× median recent candle range), structural-breaking displacement, or a
+confirmed near-equal high/low cluster (0.2× median range). Strength must be known
+before the first sweep. For a bullish context, watch a strong unswept low and
+target a strong high; reverse for a bearish context. The nearest strong
+H1/H4/D1 directional target caps the 1R ladder; at least 2R is required.
+M30 can supply a sweep pool but not the major target.
+
+The M5 sweep must reclaim within three closed bars, then close through a known
+pre-sweep internal structure pivot with displacement. The first retest of that
+level is a conditional paper entry; expires after six M5 bars or cancels if
+TP1 is touched before fill. Stop is one verified increment outside the sweep
+extreme. Confirmation is amber; the actual simulated fill has a buy/sell
+arrow at the fill candle. The live journal is separate from legacy versions.
+
+Past entries displays all 26 simulated fills across the 13 markets from the
+fixed 30-day OHLC audit (same end as V4-B). Historical chart snippets contain
+actual completed candles, not synthetic examples, and are not live signals.
+The backtest panel can replay other windows using the same engine. Audit
+results exclude spreads, slippage, fees and account constraints, and the
+smaller sample is not validation of profitability or LowKeyFX's exact rules.

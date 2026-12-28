@@ -8,7 +8,9 @@ from app.signals import VERSION, WINDOW, candidate, advance, configure_managemen
 from app.refined import candidate_v2, VERSION as V2
 from app.advanced import candidate_v3, VERSION as V3
 from app.liquidity import MODELS as V4_MODELS, frame_for, needed, candidate_closed, FRAMES_V4
-MODELS=(VERSION,V2,V3,*V4_MODELS)
+from app.selective import VERSION as V41, candidate_closed as selective_closed
+M5_MODELS=(*V4_MODELS,V41)
+MODELS=(VERSION,V2,V3,*M5_MODELS)
 from app.price_map import FRAMES
 from app.structure import analyse_structure
 
@@ -39,10 +41,10 @@ async def history_for(symbol,frame,start,end,connection):
 
 def replay(symbol,history,start,end,increment,model=VERSION,management="ladder",candidate_cache=None):
     if model not in MODELS or management not in MANAGEMENTS: raise ValueError("Unsupported experimental model")
-    v4=model in V4_MODELS
+    v4=model in M5_MODELS
     entry_model=None if v4 else {VERSION:candidate,V2:candidate_v2,V3:candidate_v3}[model]
-    frames=needed(model) if v4 else FRAMES
-    execution=frame_for(model); seconds=FRAMES_V4[execution]
+    frames=needed(model if model!=V41 else V4_MODELS[1]) if v4 else FRAMES
+    execution="M5" if model==V41 else frame_for(model); seconds=FRAMES_V4[execution]
     times={f:[c["time"]+frames[f] for c in history[f]] for f in frames}
     results=[];active=None;bias_cache={};feature_cache={}
     for c in history[execution]:
@@ -56,7 +58,7 @@ def replay(symbol,history,start,end,increment,model=VERSION,management="ladder",
             idx=bisect_right(times[f],now)
             context[f]=history[f][max(0,idx-WINDOW):idx]
         side=None
-        if model not in (V3,*V4_MODELS):
+        if model not in (V3,*M5_MODELS):
             biases=[]
             for f in ("D1","H4"):
                 stamp=context[f][-1]["time"] if context[f] else None
@@ -73,7 +75,7 @@ def replay(symbol,history,start,end,increment,model=VERSION,management="ladder",
                 # Fetched history is contiguous and prevalidated. All windows
                 # are sliced on candle CLOSE, so no look-ahead is possible.
                 # Direct callers still need minimum warmup for each frame.
-                new=candidate_closed(symbol,context,increment,model,feature_cache) if all(len(context[f])>=50 and context[f][-1]["time"]+frames[f]==now//frames[f]*frames[f] for f in frames) else None
+                new=(selective_closed(symbol,context,increment,feature_cache) if model==V41 else candidate_closed(symbol,context,increment,model,feature_cache)) if all(len(context[f])>=50 and context[f][-1]["time"]+frames[f]==now//frames[f]*frames[f] for f in frames) else None
             else:
                 new=entry_model(symbol,context,now,increment,cache=feature_cache) if model==V3 else entry_model(symbol,context,now,increment,direction=side)
             if candidate_cache is not None: candidate_cache[key]=deepcopy(new)
@@ -140,7 +142,7 @@ class Backtests:
             else:
                 end=int(time.time())//900*900-offset*86400;start=end-days*86400
                 history={}
-            frames=needed(model) if model in V4_MODELS else FRAMES
+            frames=needed(model if model!=V41 else V4_MODELS[1]) if model in M5_MODELS else FRAMES
             missing=[f for f in frames if f not in history]
             if missing:
                 con=HistoryConnection()

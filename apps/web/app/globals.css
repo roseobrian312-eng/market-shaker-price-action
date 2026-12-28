@@ -60,3 +60,7 @@
 .model-toolbar{display:flex;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap}
 .model-toolbar .plan-switch{margin:0;display:flex;width:auto}
 .model-toolbar small{color:#9aaaba}
+.history-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:9px;padding:10px 14px;border-bottom:1px solid #29343e}
+.history-toolbar small{color:#9aaaba;font-size:11px}
+.history-toolbar select{min-width:0;max-width:100%;background:#101820;color:#e2e8f0;border:1px solid #334155;padding:7px;border-radius:5px}
+.chart-wrap>.replay-chart{height:100%;min-height:420px}

@@ -136,13 +136,16 @@ class SignalJournal:
         from app.refined import VERSION as V2
         from app.advanced import VERSION as V3
         from app.liquidity import A
-        tables={VERSION:"apa_signals",V2:"apa_signals_v2",V3:"apa_signals_v3",A:"apa_signals_v4"}
+        from app.selective import VERSION as V41
+        tables={VERSION:"apa_signals",V2:"apa_signals_v2",V3:"apa_signals_v3",A:"apa_signals_v4",V41:"apa_signals_v41"}
         if model not in tables: raise ValueError("Unsupported signal journal")
         self.db=db;self.model=model;self.table=tables[model]
         self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table}(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,ready_at INTEGER NOT NULL,payload TEXT NOT NULL)")
         self.db.commit()
     def history(self,limit=100):
         return [json.loads(r[0]) for r in self.db.execute(f"SELECT payload FROM {self.table} ORDER BY ready_at DESC LIMIT ?",(limit,))]
+    def for_symbol(self,symbol,limit=100):
+        return [json.loads(r[0]) for r in self.db.execute(f"SELECT payload FROM {self.table} WHERE symbol=? ORDER BY ready_at DESC LIMIT ?",(symbol,limit))]
     def latest(self,symbol):
         row=self.db.execute(f"SELECT payload FROM {self.table} WHERE symbol=? ORDER BY ready_at DESC LIMIT 1",(symbol,)).fetchone()
         return json.loads(row[0]) if row else None
@@ -154,9 +157,10 @@ class SignalJournal:
         previous=self.latest(symbol)
         if analysis["issues"]: return previous
         from app.liquidity import A, candidate_v4
+        from app.selective import VERSION as V41, candidate as selective_candidate
         window=context(history,now)
-        execution="M5" if self.model==A else "M15"
-        if self.model==A:
+        execution="M5" if self.model in (A,V41) else "M15"
+        if self.model in (A,V41):
             window["M5"]=closed_candles(history.get("M5",[]),300,now)[-WINDOW:]
             if data_issue(window["M5"],300,now):return previous
         if previous and previous["state"] in ("ready","active"):
@@ -167,7 +171,9 @@ class SignalJournal:
             if previous["state"] in ("ready","active"): return previous
         from app.refined import candidate_v2, VERSION as V2
         from app.advanced import candidate_v3, VERSION as V3
-        if self.model==A:
+        if self.model==V41:
+            new=selective_candidate(symbol,window,now,increment)
+        elif self.model==A:
             new=candidate_v4(symbol,window,now,increment)
         else:
             fn={VERSION:candidate,V2:candidate_v2,V3:candidate_v3}[self.model]

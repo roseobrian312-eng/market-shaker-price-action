@@ -8,6 +8,7 @@ from app.signals import SignalJournal, context
 from app.refined import VERSION as V2, watch_v2
 from app.advanced import VERSION as V3, watch_v3
 from app.liquidity import A as V4, watch_v4
+from app.selective import VERSION as V41, watch as watch_v41
 from app.structure import closed_candles, data_issue, analyse_structure
 
 class Monitor:
@@ -18,6 +19,8 @@ class Monitor:
         self.advanced_signals=SignalJournal(journal.db,V3)
         self.liquidity_signals=SignalJournal(journal.db,V4)
         self.v4_stamps={}
+        self.v41_stamps={}
+        self.selective_signals=SignalJournal(journal.db,V41)
         self.history={s:{} for s in SYMBOLS}
         self.quotes={}
         self.last_fetch={}
@@ -130,6 +133,19 @@ class Monitor:
                     else:
                         self.v4_stamps.pop(symbol,None)
                         analysis["research_v4"]={"watch":"unavailable","zone":None,"major":[],"structure":{},"reason":"Waiting for fresh M5 and higher-timeframe data."}
+                    if not analysis["issues"] and "M5" not in execution_issues:
+                        if self.v41_stamps.get(symbol)!=stamp:
+                            try:
+                                self.selective_signals.update(symbol,full,analysis,now,MARKET_META.get(symbol,{}).get("pip"),None)
+                                analysis["research_v41"]=watch_v41(symbol,full,now)
+                                self.v41_stamps[symbol]=stamp
+                            except Exception:
+                                analysis["research_v41"]={"watch":"unavailable","zone":None,"major":[],"structure":{},"reason":"Selective engine unavailable; retrying."}
+                        else:
+                            analysis["research_v41"]=self.analysis.get(symbol,{}).get("research_v41") or watch_v41(symbol,full,now)
+                    else:
+                        self.v41_stamps.pop(symbol,None)
+                        analysis["research_v41"]={"watch":"unavailable","zone":None,"major":[],"structure":{},"reason":"Waiting for fresh M5 and higher-timeframe data."}
                     self.analysis[symbol]=analysis
                 except Exception as exc:
                     self.analysis[symbol]={"symbol":symbol,"as_of":now,"status":"unavailable",

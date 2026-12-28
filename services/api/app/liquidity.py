@@ -53,7 +53,7 @@ def _pools(h,frame,cache):
         return result
     return _memo(cache,("v4-pools",*_key(frame,bars)),make)
 
-def _available_pools(h,side,cutoff,cache=None):
+def _available_pools(h,side,cutoff,cache=None,pool_provider=None):
     """Pools known before cutoff, never breached before the recent M5 search.
 
     Use the source frame from anchor confirmation until M5 coverage begins.
@@ -65,7 +65,7 @@ def _available_pools(h,side,cutoff,cache=None):
     out=[]
     for f in POOL_FRAMES:
         high=h[f];sec=FRAMES[f]
-        for a in _pools(h,f,cache):
+        for a in (pool_provider or _pools)(h,f,cache):
             if a["side"]!=side or a["known_at"]>cutoff:continue
             p=a["price"]
             if a["known_at"]<start:
@@ -79,11 +79,11 @@ def _available_pools(h,side,cutoff,cache=None):
             out.append(a)
     return out
 
-def _sweeps(h,side,cache=None):
+def _sweeps(h,side,cache=None,pool_provider=None):
     bars=h["M5"];buy=side=="buy";key="low" if buy else "high"
     first_recent=bars[-SWEEP_WINDOW]["time"]; now=bars[-1]["time"]+300
     out=[]
-    for a in _available_pools(h,side,now-300,cache):
+    for a in _available_pools(h,side,now-300,cache,pool_provider):
         level=a["price"]
         # Fast rejection before scanning the whole window.
         recent=bars[-SWEEP_WINDOW:]
@@ -133,11 +133,11 @@ def _opposing(h,side,ref,cache):
         out.append(x)
     return out
 
-def _build(symbol,h,s,shift,model,increment,entry,entry_mode,ready,cache):
+def _build(symbol,h,s,shift,model,increment,entry,entry_mode,ready,cache,target_provider=None):
     side=s["side"];buy=side=="buy";stop=_stop(s["extreme"],buy,increment);risk=abs(entry-stop)
     frame=frame_for(model);secs=FRAMES_V4[frame];curr=h[frame][-1]
     if stop<=0 or risk<=0 or (stop>=entry if buy else stop<=entry) or (increment and risk<3*increment):return None
-    levels=_opposing(h,side,max(entry,curr["close"]) if buy else min(entry,curr["close"]),cache)
+    levels=(target_provider or _opposing)(h,side,max(entry,curr["close"]) if buy else min(entry,curr["close"]),cache)
     if not levels:return None
     first=min(levels,key=lambda x:abs(x["price"]-entry))
     if abs(first["price"]-entry)<2*risk:return None
