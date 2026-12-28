@@ -100,7 +100,7 @@ class HistoryConnection:
             try: await ws.close()
             except Exception: pass
 
-    async def request(self,symbol,frame,count=300):
+    async def request(self,symbol,frame,count=300,end="latest"):
         try:
             pause=self.retry_at-asyncio.get_running_loop().time()
             if pause>0: await asyncio.sleep(pause)
@@ -108,7 +108,7 @@ class HistoryConnection:
                 self.ws=await websockets.connect(DERIV_WS,open_timeout=12,close_timeout=3)
             self.sequence+=1
             seq=self.sequence
-            await self.ws.send(json.dumps({"ticks_history":SYMBOLS[symbol],"count":count,"end":"latest",
+            await self.ws.send(json.dumps({"ticks_history":SYMBOLS[symbol],"count":count,"end":end,
                                           "granularity":TIMEFRAMES[frame],"style":"candles","req_id":seq}))
             async with asyncio.timeout(20):
                 while True:
