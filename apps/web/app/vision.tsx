@@ -2,18 +2,18 @@
 import type {ChartMap, PricePlan, Zone} from "./price-map";
 export type Side="buy"|"sell"|"wait";
 type Anchor={frame:string;time:number;known_at:number;price:number};
-export type Vision={side:Side;stage:string;reason?:string;biases?:Record<string,string>;snapshot_at?:number;published_at?:number;model?:string;liquidity?:Anchor;confirmation?:Anchor;invalidation?:Anchor;target?:Anchor;major_support?:Anchor;major_resistance?:Anchor;event_key?:string;stale?:boolean;history?:Vision[];latest_review?:Vision;sweep_at?:number|null;confirmation_at?:number|null;entry_at?:number|null;hit_count?:number;plan?:{entry:number;stop_loss:number;targets:number[];target:number;rr:number}|null};
+export type Vision={origin?:string;projection_zone?:Zone;approved_at?:number|null;review_status?:string;gap?:boolean;v2_stats?:{watches:number;shifts:number;approved:number;entries:number;targets:number;stops:number;tp1_plus:number};side:Side;stage:string;reason?:string;biases?:Record<string,string>;snapshot_at?:number;published_at?:number;model?:string;liquidity?:Anchor;confirmation?:Anchor;invalidation?:Anchor;target?:Anchor;major_support?:Anchor;major_resistance?:Anchor;event_key?:string;stale?:boolean;history?:Vision[];latest_review?:Vision;sweep_at?:number|null;confirmation_at?:number|null;entry_at?:number|null;hit_count?:number;plan?:{entry:number;stop_loss:number;targets:number[];target:number;rr:number}|null};
 export function visionLabel(stage?:string,side?:Side){
   const direction=side==="buy"?"Buy":side==="sell"?"Sell":"";
-  return ({pending:"Awaiting AI",analyzing:"Analyzing",watch:direction+" watch",swept:direction+" · confirming",ready:direction+" · ready for retest",entered:direction+" paper entry",stopped:"Paper stop",target:"Targets reached",expired:"Review expired",missed:"Missed · historical setup",invalidated:"Invalidated",unavailable:"Data unavailable",wait:"Wait"} as Record<string,string>)[stage||"pending"]||"Wait";
+  return ({pending:"Awaiting AI",analyzing:"Analyzing",watch:direction+" watch",swept:direction+" · confirming",review_pending:direction+" · AI confirmation",review_failed:"AI review unavailable",rejected:"AI rejected",unverified:"Outcome unverified",ready:direction+" · ready for retest",entered:direction+" paper entry",stopped:"Paper stop",target:"Targets reached",expired:"Review expired",missed:"Missed · historical setup",invalidated:"Invalidated",unavailable:"Data unavailable",wait:"Wait"} as Record<string,string>)[stage||"pending"]||"Wait";
 }
-export const liveStages=["watch","swept","ready","entered"];
+export const liveStages=["watch","swept","review_pending","ready","entered"];
 export type VisionMarkup={map:ChartMap,plan:PricePlan|null,projection?:boolean};
 type Pivot={kind:string;price:number;time:number};
 type Context={zone?:Zone|null;major?:Zone[];direction?:"buy"|"sell"|null;structure?:Partial<Record<string,{bias:string;protected:number|null;protected_at:number|null;range_low:number|null;range_high:number|null}>>};
 export function visionMarkup(v:Vision|undefined,symbol:string,reference:number|null,options?:{base?:ChartMap;context?:Context;historical?:boolean;frames?:Partial<Record<string,{pivots:Pivot[]}>>;pip?:number|null}):VisionMarkup{
   const empty:ChartMap={version:4,symbol,as_of:v?.snapshot_at||0,reference,source:"ai",review_at:v?.published_at||null,focus:"wait",buy:null,sell:null,major:[],signature:"vision:"+String(v?.published_at||0)};
-  if(!v?.plan||!v.liquidity||!v.target||!v.confirmation||v.side==="wait"||(!options?.historical&&!liveStages.includes(v.stage)&&v.stage!=="unavailable")){
+  if(!v?.plan||!v.liquidity||!v.target||!v.confirmation||v.side==="wait"||(!options?.historical&&!liveStages.includes(v.stage)&&v.stage!=="unavailable"&&v.origin!=="structure_v2")){
     const review=v?.latest_review||v;
     const aiContext:Zone[]=[];
     for(const [side,a] of [["buy",review?.major_support],["sell",review?.major_resistance]] as const){
@@ -69,11 +69,11 @@ export function visionMarkup(v:Vision|undefined,symbol:string,reference:number|n
     return {map:{...empty,source:"structure",as_of:base?.as_of||0,signature:"projection:"+symbol+":"+String(zone?.id||base?.as_of||0),buy:zone?.side==="buy"?zone:null,sell:zone?.side==="sell"?zone:null,major:levels},plan:position,projection:true};
   }
   const side=v.side;const p=v.plan;
-  const zone:Zone={id:empty.signature+":pool",side,frame:v.liquidity.frame,level:v.liquidity.price,lower:v.liquidity.price,upper:v.liquidity.price,at:v.liquidity.time,touches:1,kind:"sweep_watch",strength:"AI-selected liquidity",confirm_level:v.confirmation.price};
+  const zone:Zone=v.projection_zone?{...v.projection_zone,sweep_at:undefined,shift_at:undefined,plan:null}:{id:empty.signature+":pool",side,frame:v.liquidity.frame,level:v.liquidity.price,lower:v.liquidity.price,upper:v.liquidity.price,at:v.liquidity.time,touches:1,kind:"sweep_watch",strength:"AI-selected liquidity",confirm_level:v.confirmation.price};
   const objective:Zone={id:empty.signature+":target",side,frame:v.target.frame,level:v.target.price,lower:v.target.price,upper:v.target.price,at:v.target.time,touches:1,kind:"target_liquidity"};
   const plan:PricePlan={side,model:"ai_vision",source_frame:v.liquidity.frame,entry:p.entry,stop_loss:p.stop_loss,invalidation:p.stop_loss,targets:p.targets.map((price,i)=>({price,frame:"M5",at:v.snapshot_at||0,r:i+1})),rr:p.targets.length,objective:{price:p.target,frame:v.target.frame,max_r:p.rr,capped:p.targets.length>=12},status:v.confirmation_at?"trigger_observed":v.sweep_at?"reaction":"watch",trigger_at:v.confirmation_at!=null?v.confirmation_at+300:null,reaction_at:v.sweep_at!=null?v.sweep_at+300:null,entry_mode:"retest",entry_frame:"M5",watch_anchor_at:v.confirmation.time};
   // Plot the independent model's marks, not the baseline engine's map.
-  return {map:{...empty,focus:options?.historical||!liveStages.includes(v.stage)?"wait":side,buy:side==="buy"?zone:null,sell:side==="sell"?zone:null,major:[objective]},plan};
+  return {map:{...empty,source:v.origin==="structure_v2"&&!v.approved_at?"structure":"ai",focus:options?.historical||!liveStages.includes(v.stage)?"wait":side,buy:side==="buy"?zone:null,sell:side==="sell"?zone:null,major:[objective]},plan};
 }
 export type VisionMark={at:number;side:"buy"|"sell";kind:"watch"|"sweep"|"confirm"|"entry"|"structure_shift";label:string;price?:number};
 export function visionMarks(v:Vision|undefined,plan:PricePlan|null,zone:Zone|null|undefined,history:Vision[],historical=false):VisionMark[]{
@@ -88,9 +88,10 @@ export function visionMarks(v:Vision|undefined,plan:PricePlan|null,zone:Zone|nul
   const record=(r:Vision,past:boolean)=>{
     if(r.side==="wait")return;
     const dir=r.side.toUpperCase();
+    if(historical&&r.origin==="structure_v2")add(r.confirmation?.time,r.side,"watch",dir+" WATCH LEVEL",r.plan?.entry);
     add(r.sweep_at,r.side,"sweep",past?"PAST SWEEP":"LIQUIDITY SWEEP");
     const missed=r.stage==="missed",invalid=r.stage==="invalidated"||r.stage==="expired";
-    add(r.confirmation_at,r.side,"confirm",missed?"M5 CONFIRMED · MISSED":invalid?"M5 CONFIRMED · INVALIDATED":past?"PAST M5 CONFIRMATION":dir+" READY · RETEST");
+    add(r.confirmation_at,r.side,"confirm",r.origin==="structure_v2"&&!r.approved_at?(r.stage==="review_pending"?"M5 SHIFT · AI REVIEW":"M5 SHIFT · NOT APPROVED"):missed?"M5 CONFIRMED · MISSED":invalid?"M5 CONFIRMED · INVALIDATED":past?"PAST M5 CONFIRMATION":dir+" READY · RETEST");
     add(r.entry_at,r.side,"entry",(past?"PAST ":"")+dir+" PAPER ENTRY"+(r.hit_count?" · TP"+r.hit_count:"")+(r.stage==="stopped"?" · SL":""),r.plan?.entry);
   };
   if(v&&v.plan&&(!plan||plan.model==="ai_vision"))record(v,historical);
@@ -99,7 +100,7 @@ export function visionMarks(v:Vision|undefined,plan:PricePlan|null,zone:Zone|nul
       add(zone.sweep_at,zone.side,"sweep","STRUCTURE SWEEP");
       if(zone.shift_at!=null)add(zone.shift_at-300,zone.side,"structure_shift","M5 SHIFT · STRUCTURE");
     }
-    if(plan?.watch_anchor_at!=null&&((plan.model==="ai_vision"&&v&&["watch","swept"].includes(v.stage))||(plan.model==="structure_projection"&&zone?.shift_at==null)))
+    if(plan?.watch_anchor_at!=null&&((plan.model==="ai_vision"&&v&&["watch","swept","review_pending"].includes(v.stage))||(plan.model==="structure_projection"&&zone?.shift_at==null)))
       add(plan.watch_anchor_at,plan.side,"watch",plan.side.toUpperCase()+" WATCH LEVEL",plan.entry);
     for(const r of history)if(r.event_key!==v?.event_key)record(r,true);
   }
@@ -107,9 +108,9 @@ export function visionMarks(v:Vision|undefined,plan:PricePlan|null,zone:Zone|nul
 }
 
 const fmt=(n:number|undefined)=>n==null?"—":n.toLocaleString("en-US",{maximumFractionDigits:8});
-export function VisionPanel({vision,healthy,market,code,setCode,analyze,busy,error,configured,used,limit,auto,showM5,markup,historical=false}:{vision?:Vision;healthy:boolean;market:string;code:string;setCode:(s:string)=>void;analyze:()=>void;busy:boolean;error:string;configured:boolean;used?:number;limit?:number;auto?:boolean;showM5:()=>void;markup?:VisionMarkup;historical?:boolean}){
+export function VisionPanel({vision,healthy,market,code,setCode,analyze,busy,error,configured,used,limit,auto,showM5,markup,historical=false,v2=false}:{vision?:Vision;v2?:boolean;healthy:boolean;market:string;code:string;setCode:(s:string)=>void;analyze:()=>void;busy:boolean;error:string;configured:boolean;used?:number;limit?:number;auto?:boolean;showM5:()=>void;markup?:VisionMarkup;historical?:boolean}){
   const v=vision;const active=Boolean(v&&markup?.plan&&!markup.projection),p=active?v?.plan:null;
-  const progression=v?.stage==="missed"?2:["watch","swept","ready","entered"].indexOf(v?.stage||"");
+  const progression=v?.stage==="review_pending"||v?.stage==="missed"?2:["watch","swept","ready","entered"].indexOf(v?.stage||"");
   const direction=v?.side||"wait";
   const contextZone=markup?.projection?(markup.map.buy||markup.map.sell):null;
   const contextSide=contextZone?.side||markup?.plan?.side;
@@ -119,9 +120,10 @@ export function VisionPanel({vision,healthy,market,code,setCode,analyze,busy,err
   const text=[market+" "+direction.toUpperCase()+" · AI research ("+visionLabel(v?.stage,direction)+")",p?"Potential entry: "+fmt(p.entry):"",p?"SL: "+fmt(p.stop_loss):"",...((p?.targets||[]).map((price,i)=>"TP"+(i+1)+" ("+(i+1)+"R): "+fmt(price)))].filter(Boolean).join("\n");
   const [copy,setCopy]=useCopy();
   return <div className="thesis map-thesis vision-thesis">
-    <div className="thesis-head"><span className="status-pill green">OPENAI CHART ANALYST</span><span className="muted">{auto?"AUTO SCAN":"MANUAL"}</span></div>
+    <div className="thesis-head"><span className="status-pill green">{v2?"AI V2 · M5 CONFIRMATION":"OPENAI CHART ANALYST"}</span><span className="muted">{auto?"AUTO SCAN":"MANUAL"}</span></div>
     <h2 className={!healthy||v?.stage==="missed"||v?.stage==="expired"||v?.stage==="invalidated"?"muted":direction==="buy"?"green":direction==="sell"?"red":"muted"}>{historical?"Saved · "+visionLabel(v?.stage,direction):!healthy?"Saved levels · feed delayed":markup?.projection?contextTitle:visionLabel(v?.stage,direction)}</h2>
     {v?.reason&&<small>{v.reason}</small>}
+    {v?.origin==="structure_v2"&&<small className={v?.approved_at?"green":"amber"}>{v.approved_at?"AI approved the original watch · "+new Date(v.approved_at*1000).toLocaleString():v.stage==="review_pending"?(v.review_status==="budget"?"M5 shift saved · review budget reached":"M5 shift saved · AI review pending"):liveStages.includes(v.stage)?"Server-tracked V1 watch · awaiting confirmation":"Saved V2 plan · no new entry"}</small>}
     {historical&&<small className="amber">Historical review · not a live entry.</small>}
     {!healthy&&!historical&&<small className="amber">Marks remain visible. Closed-candle updates resume when data is complete.</small>}
     {markup?.projection&&<><small className="amber">Structure watch only · not an AI-confirmed setup.</small>{[markup.map.buy,markup.map.sell,...markup.map.major].filter((z):z is Zone=>!!z).map(z=><div key={z.id} className="major-list"><div><span>{z.frame} {z.kind==="sweep_watch"?"sweep watch":z.kind==="target_liquidity"?"objective":z.side==="buy"?"support":"resistance"}</span><b>{fmt(z.level)}</b></div></div>)}{markup.plan&&<div className={"trade-plan "+markup.plan.side}><div className="plan-title"><b>{markup.plan.side.toUpperCase()} · Watch only</b><button className="entry-candle-link" onClick={showM5}>M5 chart ↗</button></div><div className="plan-levels"><div><span>M5 watch level</span><b>{fmt(markup.plan.entry)}</b></div><div><span>Invalidation</span><b>{fmt(markup.plan.stop_loss)}</b></div>{markup.plan.targets.map((t,i)=><div key={i}><span>TP{i+1} · {i+1}R</span><b>{fmt(t.price)}</b></div>)}</div><small>Blue watch arrow identifies the reference candle, not a fill. Actual confirmation and entry arrows appear only when the existing conditions are met.</small></div>}</>}
@@ -131,13 +133,13 @@ export function VisionPanel({vision,healthy,market,code,setCode,analyze,busy,err
       {p&&<div className={"trade-plan "+direction}><div className="plan-title"><b>{direction.toUpperCase()} · {historical||!liveStages.includes(v.stage)?"Saved plan":v.entry_at!=null?"Paper entry":"Conditional retest"}</b><button className="entry-candle-link" onClick={showM5}>M5 chart ↗</button></div><div className="plan-levels"><div><span>{historical||!liveStages.includes(v.stage)?"Saved retest level":v.entry_at!=null?"Paper entry":"Entry after confirmation"}</span><b className="entry-color">{fmt(p.entry)}</b></div><div><span>Stop loss</span><b className="red">{fmt(p.stop_loss)}</b></div>{p.targets.map((price,i)=><div key={i}><span>TP{i+1} · {i+1}R {i<(v.hit_count||0)?"✓":""}</span><b className="green">{fmt(price)}</b></div>)}</div>
       {healthy&&!historical&&!v.stale&&["ready","entered"].includes(v.stage)&&<button className="refresh" onClick={()=>{navigator.clipboard.writeText(text).then(()=>setCopy("Copied")).catch(()=>setCopy("Could not copy"));}}>{copy||"Copy paper setup"}</button>}</div>}
     </>}
-    {v?.published_at&&<small className="muted">AI reviewed {new Date(v.published_at*1000).toLocaleString()} · {v.model}</small>}
+    {v?.published_at&&<small className="muted">{v.origin==="structure_v2"?"Watch saved":"AI reviewed"} {new Date(v.published_at*1000).toLocaleString()} · {v.model}</small>}
     <label className="vision-code">Private analysis code<input type="password" value={code} onChange={e=>setCode(e.target.value)} autoComplete="off" placeholder="Access code"/></label>
-    <button className="refresh map-analyze" disabled={busy||!configured||!code||quotaReached} onClick={analyze}>{busy?"AI reading six charts…":"Analyze "+market}</button>
+    <button className="refresh map-analyze" disabled={busy||!configured||!code||quotaReached} onClick={analyze}>{busy?"AI reading six charts…":(v2?"Refresh V1 analysis · ":"Analyze ")+market}</button>
     {error&&<small className="red" role="alert">{error}</small>}
     {quotaReached?<small className="amber" role="status">Daily AI request limit reached. New reviews reset at midnight UTC; saved reviews and M5 monitoring remain available.</small>:autoPaused?<small className="amber">Automatic reviews paused to reserve the remaining requests for manual analysis.</small>:!configured?<small className="muted">AI analysis is not configured or the server is loading.</small>:null}
     {limit!=null&&<small className="muted">{used??0}/{limit} AI requests today (UTC). M5 watches update between reviews.</small>}
-    <small className="muted">Independent AI reviews and closed-candle paper tracking. Structure projections are separate; no proven edge.</small>
+    <small className="muted">{v2?"V1 geometry stays fixed. V2 watches → sweep → M5 shift → AI approval → forward paper retest.":"Independent AI reviews and closed-candle paper tracking. Structure projections are separate; no proven edge."}</small>
   </div>;
 }
 import {useState} from "react";

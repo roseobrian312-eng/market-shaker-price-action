@@ -14,6 +14,7 @@ from app.journal import Journal
 from app.monitor import Monitor
 from app.ai import AIReviewer, market_context
 from app.vision import AIChartAnalyst
+from app.vision_v2 import ConfirmationTracker
 from app.price_map import current_map, empty_catalog
 from app.signals import visible_signal, signal_watch, VERSION
 from app.backtest import Backtests, MODELS, MANAGEMENTS
@@ -26,17 +27,22 @@ async def lifespan(app):
     app.state.monitor=monitor
     app.state.reviewer=reviewer
     app.state.vision=AIChartAnalyst(reviewer)
+    app.state.vision2=ConfirmationTracker(app.state.vision,workspace_map)
     app.state.backtests=Backtests()
     if settings.monitor_enabled:
         monitor.start()
     auto=asyncio.create_task(app.state.vision.auto_loop(monitor))
     tracking=asyncio.create_task(app.state.vision.tracking_loop(monitor))
+    v2_tracking=asyncio.create_task(app.state.vision2.tracking_loop(monitor))
+    v2_review=asyncio.create_task(app.state.vision2.review_loop(monitor))
     try:
         yield
     finally:
         auto.cancel()
         tracking.cancel()
-        await asyncio.gather(auto,tracking,return_exceptions=True)
+        v2_tracking.cancel()
+        v2_review.cancel()
+        await asyncio.gather(auto,tracking,v2_tracking,v2_review,return_exceptions=True)
         await app.state.backtests.close()
         await monitor.stop()
         journal.db.close()
@@ -57,7 +63,7 @@ async def health(request:Request):
             "v42_ready_markets":sum(a.get("research_v42",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v41_ready_markets":sum(a.get("research_v41",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v4_ready_markets":sum(a.get("research_v4",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
-            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"vision_v2":True,"ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
 
 def workspace_map(monitor, reviewer, symbol, now):
     analysis=monitor.analysis.get(symbol,{})
@@ -99,12 +105,13 @@ async def markets(request:Request):
         quote=m.quote(s)
         chart_map,_=workspace_map(m,reviewer,s,now)
         vision=request.app.state.vision.view(m,s,now)
+        vision2=request.app.state.vision2.view(m,s,now,vision)
         # Terminal reviews remain in history, not as current buy/sell watches.
         if vision.get("stage") not in ("watch","swept","ready","entered","unavailable"):vision=vision.get("latest_review") or vision
         rows.append({"key":s,"symbol":v,"name":MARKET_META.get(s,{}).get("name",market_label(s)),
                      "speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),
                      "pip":MARKET_META.get(s,{}).get("pip"),"quote":quote,"status":a.get("status","loading"),
-                     "direction":a.get("direction"),"vision_watch":"unavailable" if vision.get("stale") else vision.get("stage"),"vision_side":vision.get("side"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
+                     "direction":a.get("direction"),"vision_watch":"unavailable" if vision.get("stale") else vision.get("stage"),"vision_side":vision.get("side"),"vision2_watch":"unavailable" if vision2.get("stale") else vision2.get("stage"),"vision2_side":vision2.get("side"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
                      "research_watch":v2_market_watch(a,quote,visible_signal(m.refined_signals.latest(s),now)),
                      "advanced_watch":v2_market_watch(a,quote,visible_signal(m.advanced_signals.latest(s),now),"research_v3"),
                      "internal_watch":v2_market_watch(a,quote,visible_signal(m.internal_signals.latest(s),now),"research_v42"),
@@ -120,15 +127,18 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     a=m.analysis.get(symbol,{"status":"loading","reason":"Loading market history…","frames":{},"setup":None,"issues":{}})
     result_map,latest=workspace_map(m,request.app.state.reviewer,symbol,int(time.time()))
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
+    now=int(time.time())
+    vision=request.app.state.vision.view(m,symbol,now)
+    vision2=request.app.state.vision2.view(m,symbol,now,vision)
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
         "analysis":analytic,"internal_signal":visible_signal(m.internal_signals.latest(symbol),int(time.time())),"internal_history":m.internal_signals.for_symbol(symbol),"selective_signal":visible_signal(m.selective_signals.latest(symbol),int(time.time())),"selective_history":m.selective_signals.for_symbol(symbol),"liquidity_signal":visible_signal(m.liquidity_signals.latest(symbol),int(time.time())),"advanced_signal":visible_signal(m.advanced_signals.latest(symbol),int(time.time())),"research_signal":visible_signal(m.refined_signals.latest(symbol),int(time.time())),"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) or timeframe in a.get("execution_issues",{}) else None,
-        "price_increment":MARKET_META.get(symbol,{}).get("pip"),"vision":request.app.state.vision.view(m,symbol,int(time.time())),"ai_requests_today":request.app.state.reviewer.count(),"ai_daily_limit":settings.ai_daily_limit,"ai_auto_enabled":settings.ai_auto_enabled,
+        "price_increment":MARKET_META.get(symbol,{}).get("pip"),"vision":vision,"vision2":vision2,"ai_requests_today":request.app.state.reviewer.count(),"ai_daily_limit":settings.ai_daily_limit,"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
 @app.get("/api/ai/history")
 async def ai_history(request:Request,symbol:str,event_key:str):
     select(symbol)
-    rows=request.app.state.vision.historical_candles(request.app.state.monitor,symbol,event_key,int(time.time()))
+    rows=(request.app.state.vision2.historical_candles(symbol,event_key) if event_key.startswith("vision2:") else request.app.state.vision.historical_candles(request.app.state.monitor,symbol,event_key,int(time.time())))
     if rows is None:raise HTTPException(404,"Saved AI review not found.")
     return {"symbol":symbol,"event_key":event_key,"candles":rows}
 
