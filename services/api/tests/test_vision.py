@@ -51,4 +51,39 @@ class VisionTest(unittest.TestCase):
         s,a=fixture();d=resolve(s,a);d["published_at"]=900
         r=track(d,[candle(600,103,106,101,103),candle(900,103,109,101,108)],1200)
         self.assertEqual(r["stage"],"watch");self.assertIsNone(r["entry_at"])
+    def test_wait_retains_valid_context_anchors(self):
+        s,a=fixture()
+        a.update(side="wait",major_support={"frame":"H1","index":0,"field":"low"},major_resistance={"frame":"H1","index":0,"field":"high"})
+        d=resolve(s,a)
+        self.assertEqual(d["major_support"]["price"],75)
+        self.assertEqual(d["major_resistance"]["price"],140)
+        self.assertIsNone(track(d,[],1800)["plan"])
+    def test_incremental_tracking_survives_rolling_history(self):
+        s,a=fixture();d=resolve(s,a);d["published_at"]=1800
+        bars=[candle(600,103,106,98,102),candle(900,103,110,102,109),candle(1200,109,110,107,109),candle(1500,109,112,107,109),candle(1800,109,112,107,110)]
+        first=track(d,bars,2100)
+        self.assertEqual(first["stage"],"entered")
+        update=track(d,[candle(2100,110,123,108,122)],2400,first)
+        self.assertEqual(update["entry_at"],1800)
+        self.assertEqual(update["hit_count"],1)
+        finish=track(d,[candle(2400,122,124,94,100)],2700,update)
+        self.assertEqual(finish["stage"],"stopped")
+        self.assertEqual(finish["hit_count"],1)
+        self.assertEqual(track(d,[],3000,finish),finish)
+    def test_gap_retains_entry_but_not_live_status(self):
+        s,a=fixture();d=resolve(s,a);d["published_at"]=1800
+        bars=[candle(600,103,106,98,102),candle(900,103,110,102,109),candle(1200,109,110,107,109),candle(1500,109,112,107,109),candle(1800,109,112,107,110)]
+        first=track(d,bars,2100)
+        gap=track(d,[candle(2400,110,124,108,122)],2700,first)
+        self.assertEqual(gap["stage"],"unavailable")
+        self.assertEqual(gap["entry_at"],1800)
+        self.assertEqual(gap["last_processed"],1800)
+        self.assertEqual(gap["hit_count"],0)
+    def test_expired_watch_cannot_enter_from_a_late_sweep(self):
+        s,a=fixture();d=resolve(s,a);d["published_at"]=1800
+        bars=[candle(t,104,106,101,104) for t in range(600,23400,300)]
+        bars += [candle(23400,103,106,98,102),candle(23700,103,110,102,109),candle(24000,109,112,107,110)]
+        result=track(d,bars,24300)
+        self.assertEqual(result["stage"],"expired")
+        self.assertIsNone(result["entry_at"])
 if __name__=="__main__":unittest.main()
