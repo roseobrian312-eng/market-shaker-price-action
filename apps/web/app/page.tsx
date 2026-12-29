@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { VisionPanel, visionLabel, visionMarkup, liveStages, type Vision } from "./vision";
+import { VisionPanel, visionLabel, visionMarkup, visionMarks, liveStages, type Vision } from "./vision";
 import { entryArrow, watchLabel } from "./entry-marker";
 import { SignalBox } from "./signal-box";
 import { BacktestPanel, ReplayChart } from "./backtest";
@@ -35,7 +35,7 @@ const fmt=(n:number|null|undefined)=>n==null?"—":n.toLocaleString("en-US",{max
 const clock=(epoch:number|undefined)=>epoch?new Date(epoch*1000).toLocaleString():"—";
 function statusText(s:string){return ({confirmed_research:"Research confirmed",developing:"Developing",waiting:"Wait",unavailable:"Data unavailable",loading:"Loading",invalidated:"Invalidated",expired:"Expired"} as Record<string,string>)[s]||s;}
 function tone(s:string){if(s.endsWith("_reaction"))return "amber";if(s.startsWith("buy_"))return s.endsWith("loss")?"red":"green";if(s.startsWith("sell_"))return s.endsWith("win")?"green":"red";return ["bullish","buy","confirmed_research"].includes(s)?"green":["bearish","sell","invalidated","unavailable"].includes(s)?"red":s==="developing"?"amber":"muted";}
-function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history=[],vision}:{data:Workspace;frame:Frame;markersOn:boolean;mapOn:boolean;healthy:boolean;plan:PricePlan|null;fitPlan:boolean;signal:Signal|null;history?:Signal[];vision?:Vision}){
+function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history=[],vision,visionHistory=[],historicalVision=false}:{data:Workspace;frame:Frame;markersOn:boolean;mapOn:boolean;healthy:boolean;plan:PricePlan|null;fitPlan:boolean;signal:Signal|null;history?:Signal[];vision?:Vision;visionHistory?:Vision[];historicalVision?:boolean}){
   const host=useRef<HTMLDivElement>(null);
   const series=useRef<ISeriesApi<"Candlestick">|null>(null);
   const markerApi=useRef<ISeriesMarkersPluginApi<Time>|null>(null);
@@ -77,7 +77,7 @@ function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history=[
     if(valid&&signal)zones.push(signal.zone);
     const activePlan=valid?plan:null;
     // Entry arrows are independent of the optional raw SH/SL/BOS markers.
-    if(valid)for(const z of zones){
+    if(valid&&!vision)for(const z of zones){
       const sec=frame==="M5"?300:frame==="M1"?60:900;
       const event=z.sweep_at!=null?(frame==="M5"?z.sweep_at:null):frame==="M15"&&z.basis_time?z.basis_time-sec:null;
       if((z.kind==="liquidity_reclaim"||z.kind==="external_retest")&&event!=null&&times.has(event))marks.push({time:event as UTCTimestamp,position:z.side==="buy"?"belowBar":"aboveBar",shape:"square",color:"#edb865",text:z.kind==="external_retest"?"BREAK RETEST":z.sweep_class==="internal"?"INTERNAL SWEEP":"SWEEP",size:1});
@@ -85,13 +85,18 @@ function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history=[
       if(!activePlan&&frame==="M5"&&z.shift_at!=null&&times.has(z.shift_at-300))marks.push({time:(z.shift_at-300) as UTCTimestamp,position:z.side==="buy"?"aboveBar":"belowBar",shape:"square",color:"#edb865",text:"M5 SHIFT · WAIT",size:1.1});
     }
     const entryMark=vision?null:entryArrow(activePlan,signal?signal.side:undefined,frame,times,data.analysis.as_of);
-    if(vision&&valid&&frame==="M5"&&activePlan){
-      const buy=vision.side==="buy";
-      for(const [at,label,color,shape,pos] of [
-        [vision.sweep_at,"LIQUIDITY SWEEP","#edb865","circle",buy?"belowBar":"aboveBar"],
-        [vision.confirmation_at,vision.stage==="missed"?"M5 CONFIRMED · MISSED":"M5 CONFIRMED · RETEST","#edb865",buy?"arrowUp":"arrowDown",buy?"belowBar":"aboveBar"],
-        [vision.entry_at,buy?"BUY PAPER ENTRY":"SELL PAPER ENTRY",buy?"#35c69a":"#f07a84",buy?"arrowUp":"arrowDown",buy?"belowBar":"aboveBar"]
-      ] as const)if(at!=null&&times.has(at))marks.push({time:at as UTCTimestamp,position:pos,shape,color,text:label,size:1.4});
+    if(vision&&valid&&frame==="M5"){
+      for(const mark of visionMarks(vision,activePlan,zones[0],visionHistory,historicalVision)){
+        if(!times.has(mark.at))continue;
+        const buy=mark.side==="buy",entry=mark.kind==="entry";
+        const shape=mark.kind==="sweep"?"circle":buy?"arrowUp":"arrowDown";
+        const color=entry?(buy?"#35c69a":"#f07a84"):mark.kind==="watch"?"#61bceb":"#edb865";
+        const common={time:mark.at as UTCTimestamp,shape,color,text:mark.label,size:entry?1.7:mark.kind==="watch"?1.5:1.4} as const;
+        // Use actual chosen entry prices on the source candle, rather than an
+        // arrow loosely placed above or below the entire candle.
+        if(mark.price!=null&&Number.isFinite(mark.price))marks.push({...common,position:buy?"atPriceBottom":"atPriceTop",price:mark.price});
+        else marks.push({...common,position:buy?"belowBar":"aboveBar"});
+      }
     }
     const execSeconds=signal?.execution_seconds||900;
     if(signal&&activePlan&&frame===(activePlan.entry_frame||"M15")&&signal.filled_at!==null&&times.has(signal.filled_at)){
@@ -140,7 +145,7 @@ function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history=[
         if(activePlan.confirmation?.m5_shift_level!=null){lines.current.push(s.createPriceLine({price:activePlan.confirmation.m5_shift_level,color:"#edb865",lineWidth:1,lineStyle:LineStyle.Dotted,axisLabelVisible:true,title:"M5 SHIFT"}));}
         const side=activePlan.side.toUpperCase();
         for(const [name,price,color,style] of [
-          [side+(activePlan.model==="structure_projection"?" PROJECTED ENTRY":vision&&!liveStages.includes(vision.stage)?" SAVED PLAN":(signal?.filled_at!=null||vision?.entry_at!=null)?" PAPER ENTRY":activePlan.entry_mode==="next_open"?" EST. NEXT OPEN":" ENTRY (RETEST)"),activePlan.entry,"#61bceb",LineStyle.Solid],
+          [side+(activePlan.model==="structure_projection"?" WATCH LEVEL":vision&&!liveStages.includes(vision.stage)?" SAVED PLAN":(signal?.filled_at!=null||vision?.entry_at!=null)?" PAPER ENTRY":vision&&["watch","swept"].includes(vision.stage)?" WATCH LEVEL":activePlan.entry_mode==="next_open"?" EST. NEXT OPEN":" ENTRY (RETEST)"),activePlan.entry,"#61bceb",LineStyle.Solid],
           [side+" SL",activePlan.stop_loss,"#ed7480",LineStyle.Solid],
           ...activePlan.targets.map((t,i)=>["TP"+(i+1)+" · "+(i+1)+"R"+((signal?.hits.some(h=>h.tp===i+1)||(vision?.hit_count??0)>i)?" ✓":""),t.price,"#39cfa0",LineStyle.Dashed] as const)
         ] as const){
@@ -148,7 +153,7 @@ function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history=[
         }
       }
     }
-  },[data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history,vision]);
+  },[data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history,vision,visionHistory,historicalVision]);
   return <div className="chart" ref={host}/>;
 }
 async function getJSON(path:string,signal?:AbortSignal){
@@ -224,7 +229,7 @@ export default function Home(){
   const replaying=historical&&frame==="M5";
   const replayReady=replaying&&visionReplay?.symbol===market&&visionReplay.event_key===visionId&&visionReplay.candles.length>0;
   const visionCandles=replayReady?visionReplay!.candles:current?.candles;
-  const visionChartNotice=historical?(replayReady?"Saved M5 chart · historical paper setup":visionReplayError||"Saved setup levels · original candles may be outside available history."):!healthy?"Feed delayed · saved levels retained":visionMap.projection?"Structure projection · waiting for AI-confirmed setup":visionMap.plan?"AI-selected levels · "+visionLabel(vision?.stage,vision?.side):"AI context levels · no confirmed entry";
+  const visionChartNotice=frame!=="M5"?"Switch to M5 to see the exact watch and paper-entry candles.":historical?(replayReady?"Saved M5 chart · historical paper setup":visionReplayError||"Saved setup levels · original candles may be outside available history."):!healthy?"Feed delayed · saved levels retained":visionMap.projection?"Structure watch · blue = watch reference; amber = observed M5 event; green/red = paper entry":visionMap.plan?"AI-selected levels · "+visionLabel(vision?.stage,vision?.side):"AI context levels · no confirmed entry";
   const historyPicker=<div className="history-toolbar"><label>AI setup view <select aria-label="Select saved AI setup" value={historical?visionId:""} onChange={e=>selectVision(e.target.value)}><option value="">Current watch / planning map</option>{visionHistory.map(v=><option key={v.event_key} value={v.event_key}>{clock(v.published_at)} · {v.side.toUpperCase()} · {visionLabel(v.stage,v.side)}{v.hit_count?" · TP"+v.hit_count:""}</option>)}</select></label></div>;
   if(isVision)map=visionMap.map;
   const buy=map?.buy?.plan??null,sell=map?.sell?.plan??null;
@@ -284,7 +289,7 @@ export default function Home(){
           {isVision&&historyPicker}
           {isSelective&&<div className="history-toolbar"><div className="plan-switch"><button className={!pastMode?"selected":""} onClick={()=>setPastMode(false)}>Live chart</button><button className={pastMode?"selected":""} onClick={()=>{setPastMode(true);setFrame("M5")}}>Past entries {pastData?"("+pastData.samples.length+(pastData.count>pastData.samples.length?"/"+pastData.count:"")+")":""}</button></div>{pastMode&&pastSample&&<select aria-label="Select past paper entry" value={pastSample.signal.id} onChange={e=>setPastId(e.target.value)}>{pastData?.samples.map(({signal:s})=><option key={s.id} value={s.id}>{clock(s.filled_at??undefined)} · {s.side.toUpperCase()} · {signalStatus(s)}{s.hits.length?" · TP"+s.hits.length:""}</option>)}</select>}{pastMode&&<label><input type="checkbox" checked={fitPlan} onChange={e=>setFitPlan(e.target.checked)}/> Fit entry &amp; TPs</label>}<small>{pastMode?"Historical M5 paper replay · 30-day audit · chart UTC":"Amber = confirmed / waiting for retest · green/red = simulated fill"}</small></div>}
           {!(isSelective&&pastMode)&&<div className="chart-tools"><div className="chart-controls"><label><input type="checkbox" checked={mapOn} onChange={e=>setMapOn(e.target.checked)}/> APA levels &amp; zones</label><label><input type="checkbox" checked={markersOn} onChange={e=>setMarkersOn(e.target.checked)}/> Structure markers</label><label><input type="checkbox" checked={fitPlan} onChange={e=>setFitPlan(e.target.checked)}/> Fit plan</label></div><span className="map-legend"><i className="buy-key"/> Buy watch <i className="sell-key"/> Sell watch <i className="major-key"/> {isSelective?"Directional target":"Major level"}</span></div>}
-          <div className="chart-wrap">{isSelective&&pastMode?(pastSample?<ReplayChart candles={pastSample.candles} signal={pastSample.signal} fitLevels={fitPlan}/>:<div className="chart loading">{pastError|| (pastData?"No filled qualifying entry in this audit window.":"Loading historical entries…")}</div>):current?<Chart data={{...current,candles:isVision?visionCandles||current.candles:current.candles,price_map:map}} frame={frame} markersOn={markersOn} mapOn={mapOn} healthy={healthy} plan={plan} fitPlan={fitPlan} signal={shownSignal} vision={isVision?(visionMap.projection?{side:"wait",stage:"wait"}:vision||{side:"wait",stage:"pending"}):undefined} history={isV42?current.internal_history||[]:isV41?current.selective_history||[]:[]}/>:<div className="chart loading">{error||"Loading chart…"}</div>}{!pastMode&&current&&!current.candles.length?<div className="chart-overlay">{current.error||"Waiting for Deriv candles…"}</div>:null}</div>
+          <div className="chart-wrap">{isSelective&&pastMode?(pastSample?<ReplayChart candles={pastSample.candles} signal={pastSample.signal} fitLevels={fitPlan}/>:<div className="chart loading">{pastError|| (pastData?"No filled qualifying entry in this audit window.":"Loading historical entries…")}</div>):current?<Chart data={{...current,candles:isVision?visionCandles||current.candles:current.candles,price_map:map}} frame={frame} markersOn={markersOn} mapOn={mapOn} healthy={healthy} plan={plan} fitPlan={fitPlan} signal={shownSignal} vision={isVision?(visionMap.projection?{side:"wait",stage:"wait"}:vision||{side:"wait",stage:"pending"}):undefined} visionHistory={isVision?visionHistory:[]} historicalVision={historical} history={isV42?current.internal_history||[]:isV41?current.selective_history||[]:[]}/>:<div className="chart loading">{error||"Loading chart…"}</div>}{!pastMode&&current&&!current.candles.length?<div className="chart-overlay">{current.error||"Waiting for Deriv candles…"}</div>:null}</div>
           <div className="notice">{isSelective&&pastMode?(pastSample?("Historical simulated entry: "+clock(pastSample.signal.filled_at??undefined)+" · "+signalStatus(pastSample.signal)+" · "+(pastSample.signal.net_r!=null?pastSample.signal.net_r+"R":"Open at audit end")):"Historical replay only; no live signal."):(current?.error||error||(isVision?visionChartNotice:frame===(isV4?"M5":"M15")?frame+" arrows mark confirmation and simulated entry fills on closed candles. No actual orders.":"Switch to "+(isV4?"M5":"M15")+" for the exact entry candle."))} <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></div>
         </section>
         <aside className="analysis-panel"><div className="panel-head"><strong>{pastMode&&isSelective?"Live multi-timeframe analysis":"Multi-timeframe analysis"}</strong><span className="muted">D1 → {isV4||isVision?"M5":"M15"}</span></div>
@@ -324,8 +329,8 @@ export default function Home(){
           <section className="chart-panel"><div className="panel-head"><div><strong>{selectedName}</strong><div className="chart-price">{fmt(quote?.price)} <span className={connected?"green":"muted"}>{connected?"Live quote":"Not live"}</span></div></div><div className="time-toolbar">{FRAMES.map(f=><button key={f} className={frame===f?"selected":""} onClick={()=>setFrame(f)}>{f}</button>)}</div></div>
             <div className="chart-tools"><span className="map-legend"><i className="buy-key"/> Buy <i className="sell-key"/> Sell <i className="major-key"/> Target liquidity</span><label><input type="checkbox" checked={fitPlan} onChange={e=>setFitPlan(e.target.checked)}/> Fit levels</label></div>
             {historyPicker}<div className="ai-chart-status" role="status">{visionChartNotice}</div>
-            <div className="chart-wrap">{current?<Chart data={{...current,candles:visionCandles||current.candles,price_map:visionMap.map}} frame={frame} markersOn={false} mapOn={true} healthy={healthy} plan={visionMap.plan} fitPlan={fitPlan} signal={null} vision={visionMap.projection?{side:"wait",stage:"wait"}:vision||{side:"wait",stage:"pending"}}/>:<div className="chart loading">{error||"Loading chart…"}</div>}</div>
-            <div className="notice">Amber arrow = M5 confirmation; green/red arrow = simulated forward entry. <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></div></section>
+            <div className="chart-wrap">{current?<Chart data={{...current,candles:visionCandles||current.candles,price_map:visionMap.map}} frame={frame} markersOn={false} mapOn={true} healthy={healthy} plan={visionMap.plan} fitPlan={fitPlan} signal={null} vision={visionMap.projection?{side:"wait",stage:"wait"}:vision||{side:"wait",stage:"pending"}} visionHistory={visionHistory} historicalVision={historical}/>:<div className="chart loading">{error||"Loading chart…"}</div>}</div>
+            <div className="notice">Blue = watch reference (not entry); amber = M5 confirmation; green/red = simulated entry. <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></div></section>
           <aside className="analysis-panel"><VisionPanel key={"markup-"+market} vision={vision} markup={visionMap} historical={historical} healthy={healthy} market={market} code={code} setCode={setCode} analyze={()=>void analyzeVision()} busy={busy} error={reviewError} configured={Boolean(current?.ai_configured)} used={current?.ai_requests_today} limit={current?.ai_daily_limit} auto={current?.ai_auto_enabled} showM5={()=>setFrame("M5")}/></aside>
         </div>
       </div>}{tab==="ai"&&!isVision&&<div className="detail-content ai-grid" id="ai-controls"><div><h3>Analyze chart</h3><label>Private analysis access code<input id="analysis-code" type="password" value={code} onChange={e=>setCode(e.target.value)} autoComplete="off" placeholder="Enter your private code"/></label><details><summary>Optional screenshot review</summary><label>Chart screenshots<input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e=>setImages(Array.from(e.target.files||[]))}/></label><small className="muted">Screenshot-only reviews are separate from verified live chart markings.</small><button className="refresh screenshot-button" disabled={busy||!current?.ai_configured||!images.length} onClick={()=>void analyze(true)}>Review screenshots</button></details><button className="refresh" disabled={busy||!current?.ai_configured} onClick={()=>void analyze()}>{busy?"Analyzing…":"Analyze "+market}</button>{!current?.ai_configured&&<p className="muted">AI is not configured on the server.</p>}{reviewError&&<p className="red" role="alert">{reviewError}</p>}</div><div className="markup-status"><h3>{marketReview?.mode==="screenshot_unverified"?"Screenshot observations":"Chart markup"}</h3>{marketReview?.mode==="screenshot_unverified"&&marketReview.review?<div>{Object.entries(marketReview.review).map(([k,v])=><div key={k} className="screenshot-line"><b>{k.replaceAll("_"," ")}</b><span>{v}</span></div>)}</div>:<><div className="map-indicator"><i className={healthy&&map?.source==="ai"?"green":"muted"}/> {healthy&&map?.source==="ai"?"AI markup applied to chart":"Chart-derived map displayed"}</div><small className="muted">Legacy AI level selection applies to V1 only. Use the AI chart analyst mode for independent vision analysis. All modes are paper research.</small></>}</div></div>}
