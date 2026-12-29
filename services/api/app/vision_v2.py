@@ -23,10 +23,11 @@ VERSION = "vision-price-action-v2"
 MAX_EVENT_REVIEWS = 24
 EXECUTION_POLICY = "m5_break_next_open"
 CANDLE_DATA_POLICY = "post_close_snapshot_v1"
+WATCH_LIFECYCLE = "prospective_refresh_v1"
 
 
-def projection(analysis, base, reference, pip):
-    """Exact port of V1 visionMarkup's structure projection, without modifying V1."""
+def projection(analysis, base, reference, pip, prospective=False):
+    """Original structure geometry; V2 renewal may choose a still-ahead M5 pivot."""
     context = analysis.get("research_v42") or {}
     zone, side = context.get("zone"), context.get("direction")
     if side not in ("buy", "sell") or not zone or zone.get("side") != side:
@@ -39,13 +40,15 @@ def projection(analysis, base, reference, pip):
     basezone = (base or {}).get(side) or {}
     p = basezone.get("plan")
     position = None
-    if p and p.get("targets") and abs(basezone["level"] - pool) <= max(abs(pool)*1e-9, 1e-8):
+    if p and p.get("targets") and (not prospective or (reference is not None and sign*(p["entry"]-reference)>0)) and abs(basezone["level"] - pool) <= max(abs(pool)*1e-9, 1e-8):
         position = {**p, "targets": p["targets"][:12], "rr": min(p["rr"], 12),
                     "watch_anchor_at": next((v["time"] for v in m5 if v["price"] == p["entry"] and v["kind"] == kind), None)}
     moves = sorted(abs(a["price"]-b["price"]) for a,b in zip(m5,m5[1:]) if a["price"] != b["price"])
     pad = pip if pip and pip>0 else max(abs(pool)*1e-7,1e-8)
     min_risk = max(pad*2, (moves[len(moves)//2] if moves else 0)*.25)
-    entry = min((v for v in m5 if v["kind"]==kind and sign*(v["price"]-pool)>0), key=lambda v:abs(v["price"]-pool), default=None)
+    entry = min((v for v in m5 if v["kind"]==kind and sign*(v["price"]-pool)>0
+                 and (not prospective or (reference is not None and sign*(v["price"]-reference)>0))),
+                key=lambda v:abs(v["price"]-(reference if prospective else pool)), default=None)
     stops = sorted((v for f in ("M5","M15","M30","H1","H4") for v in frames.get(f,{}).get("pivots",[]) if v["kind"]==opposite and sign*(pool-v["price"])>0), key=lambda v:abs(v["price"]-pool))
     h4 = context.get("structure",{}).get("H4") or {}
     objectives = [{"price":z["level"],"frame":z["frame"],"at":z["at"]} for z in context.get("major",[]) if z["kind"]=="target_liquidity"]
@@ -75,13 +78,87 @@ def projection(analysis, base, reference, pip):
         return None
     if not (sign*(e-pool)>0 and sign*(pool-sl)>0 and sign*(target-e)>0 and sign*(target-targets[-1])>=-abs(target)*1e-9):
         return None
-    if reference is None or sign*(reference-sl)<=0 or sign*(target-reference)<=0:
+    if reference is None or sign*(reference-sl)<=0 or sign*(target-reference)<=0 or (prospective and sign*(e-reference)<=0):
         return None
     return {"side":side,"origin":"structure_v2","liquidity":{"frame":zone["frame"],"price":pool,"time":zone["at"],"known_at":zone["at"]+TIMEFRAMES.get(zone["frame"],300)},
             "confirmation":{"frame":"M5","price":e,"time":position["watch_anchor_at"],"known_at":position["watch_anchor_at"]+300},
             "target":{"frame":objective["frame"],"price":target,"time":position["targets"][-1].get("at",0),"known_at":0},
             "projection_zone":zone,"plan":{"entry":e,"stop_loss":sl,"target":target,"targets":targets,"rr":objective["max_r"]},
             "biases":{f:v.get("bias","unclear") for f,v in frames.items()}}
+
+
+def prospective_candidate(candidate,quote,last_close):
+    """Don't arm a historical break; both the live quote and closed price must
+    be on the waiting side of the new trigger and within structural limits."""
+    if not candidate or candidate.get("side") not in ("buy","sell"):return False
+    p=candidate["plan"];sign=1 if candidate["side"]=="buy" else -1
+    entry,stop,target=p["entry"],p["stop_loss"],p["target"]
+    risk=sign*(entry-stop)
+    return risk>0 and sign*(target-entry)>=risk and all(
+        sign*(entry-price)>0 and sign*(price-stop)>0 for price in (quote,last_close))
+
+
+def watch_needs_refresh(state,rows):
+    """An unfilled watch is not a live setup indefinitely once price is past it.
+    Refresh only the planning lifecycle; never override pending, confirmed, or
+    entered setups, or imply a fill on a previously crossed level."""
+    if state.get("execution_policy")!=EXECUTION_POLICY or state["stage"]!="watch" or state.get("confirmation_at") is not None:
+        return False
+    p=state["plan"];sign=1 if state["side"]=="buy" else -1
+    entry=state["confirmation"]["price"];risk=sign*(entry-p["stop_loss"])
+    tracked=[c for c in rows if state.get("tracking_from",state["published_at"])<=c["time"]<=state["last_processed"]]
+    if not tracked or risk<=0:return False
+    close=tracked[-1]["close"];progress=sign*(close-entry)
+    if progress<=0:return False
+    # One full R already traveled, or three completed bars on the far side
+    # without a new cross: retire this missed watch, rather than chase it.
+    if progress>=risk:return True
+    return len(tracked)>=3 and all(sign*(c["close"]-entry)>0 for c in tracked[-3:]) and all(
+        b["time"]-a["time"]==300 for a,b in zip(tracked[-3:],tracked[-2:]))
+
+
+def renew_saved_geometry(previous,analysis,rows,quote,last_close):
+    """Reuse a missed but intact directional map with a new actual M5 anchor.
+    Do not move the original higher-frame invalidation or objective to force a trade."""
+    if not previous or not previous.get("watch_renewal") or previous.get("stage")!="missed":return None
+    side=previous["side"];sign=1 if side=="buy" else -1
+    if (analysis.get("research_v42") or {}).get("direction")!=side:return None
+    p=previous["plan"];stop,target=p["stop_loss"],p["target"]
+    start=previous.get("tracking_from",previous["published_at"])
+    elapsed=[c for c in rows if c["time"]>=start]
+    if not elapsed or elapsed[0]["time"]>((start+299)//300)*300 or elapsed[-1]["time"]+300>=previous["published_at"]+TTL:return None
+    if any(b["time"]-a["time"]!=300 for a,b in zip(elapsed,elapsed[1:])):return None
+    if any(sign*((c["low"] if sign==1 else c["high"])-stop)<=0 or
+           sign*(target-(c["high"] if sign==1 else c["low"]))<=0 for c in elapsed):return None
+    ref=max(quote,last_close) if sign==1 else min(quote,last_close)
+    kind="swing_high" if sign==1 else "swing_low"
+    pivot=min((v for v in analysis.get("frames",{}).get("M5",{}).get("pivots",[])
+               if v["kind"]==kind and sign*(v["price"]-ref)>0 and sign*(target-v["price"])>0),
+              key=lambda v:abs(v["price"]-ref),default=None)
+    if not pivot:return None
+    entry=pivot["price"];risk=sign*(entry-stop)
+    if risk<=0:return None
+    rr=sign*(target-entry)/risk;count=min(12,math.floor(rr+1e-9))
+    if count<1:return None
+    candidate={k:previous[k] for k in ("side","origin","liquidity","target","projection_zone","biases","invalidation") if k in previous}
+    candidate.update(source_kind="renewed_v1_map",source_event_key=previous["event_key"],
+                     confirmation={"frame":"M5","price":entry,"time":pivot["time"],"known_at":pivot["time"]+300},
+                     plan={"entry":entry,"stop_loss":stop,"target":target,"rr":rr,
+                           "targets":[entry+sign*risk*i for i in range(1,count+1)]})
+    return candidate if prospective_candidate(candidate,quote,last_close) else None
+
+
+def fresh_candidates(analysis,base,v1,quote,last_close,pip,previous=None,rows=()):
+    """Prefer a new independently selected plan; otherwise use the same
+    directional zone/structural stop/objective and a prospective M5 anchor."""
+    ai=ai_candidate(v1)
+    if prospective_candidate(ai,quote,last_close):yield ai
+    side=(analysis.get("research_v42") or {}).get("direction")
+    reference=max(quote,last_close) if side=="buy" else min(quote,last_close)
+    candidate=projection(analysis,base,reference,pip,prospective=True)
+    if prospective_candidate(candidate,quote,last_close):yield candidate
+    renewed=renew_saved_geometry(previous,analysis,rows,quote,last_close)
+    if renewed:yield renewed
 
 
 def arm(candidate,symbol,now):
@@ -327,6 +404,7 @@ class ConfirmationTracker:
             if corrected!=record:
                 self.save(corrected);self.archive(corrected,rows,now);records[i]=corrected
         active=next((d for d in records if d["stage"] in ACTIVE),None)
+        previous=records[0] if records else None
         if active:
             updated=advance(migrate_watch(active,now),rows,now)
             verdict=updated.get("pending_verdict")
@@ -335,20 +413,24 @@ class ConfirmationTracker:
                 updated.pop("pending_verdict",None)
             elif updated["stage"]!="review_pending":
                 updated.pop("pending_verdict",None)
+            if watch_needs_refresh(updated,rows):
+                updated.update(stage="missed",reason="Price already moved beyond this unfilled watch. Saved in history; looking for a fresh M5 level.",watch_renewal=True)
             if updated!=active:self.save(updated)
             self.archive(updated,rows,now)
             if updated["stage"] in ACTIVE:return
+            previous=updated
         a=monitor.analysis.get(symbol,{})
         if not a or a.get("issues") or a.get("execution_issues",{}).get("M5") or a.get("frames",{}).get("M5",{}).get("last_closed_time")!=now//300*300-300:return
         base,_=self.map_builder(monitor,self.reviewer,symbol,now)
         q=monitor.quote(symbol)
         v=self.analyst.view(monitor,symbol,now)
         if v.get("plan") and v.get("stage")=="entered":return
-        candidate=ai_candidate(v) or projection(a,base,q["price"],MARKET_META.get(symbol,{}).get("pip"))
-        if not candidate:return
-        d=arm(candidate,symbol,now)
-        if self.db.execute("SELECT 1 FROM vision2_setups WHERE event_key=?",(d["event_key"],)).fetchone():return
-        self.save(d);self.archive(d,rows,now)
+        for candidate in fresh_candidates(a,base,v,q["price"],rows[-1]["close"],MARKET_META.get(symbol,{}).get("pip"),previous,rows):
+            d=arm(candidate,symbol,now)
+            if self.db.execute("SELECT 1 FROM vision2_setups WHERE event_key=?",(d["event_key"],)).fetchone():
+                continue
+            self.save(d);self.archive(d,rows,now)
+            break
 
     def view(self,monitor,symbol,now,v1):
         records=self.records(symbol)
@@ -365,7 +447,7 @@ class ConfirmationTracker:
         totals=dict(zip(("watches","shifts","approved","entries","targets","stops","tp1_plus"),(x or 0 for x in stats)))
         # Keep the V1 chart map available if it has an active independent AI plan.
         selected=active or (v1 if v1.get("plan") and v1.get("stage")=="entered" else (records[0] if records else v1))
-        return {**selected,"stale":stale(selected),"history":history+(v1.get("history") or []),"latest_review":selected,"v2_stats":totals}
+        return {**selected,"stale":stale(selected),"watch_refreshing":not active and selected.get("stage") in ("missed","invalidated","expired","rejected","review_failed","unverified"),"history":history+(v1.get("history") or []),"latest_review":selected,"v2_stats":totals}
 
     async def tracking_loop(self,monitor):
         while True:
