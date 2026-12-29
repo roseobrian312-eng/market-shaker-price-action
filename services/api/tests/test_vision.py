@@ -27,6 +27,17 @@ class VisionTest(unittest.TestCase):
         self.assertEqual(r["stage"],"ready");self.assertEqual(r["confirmation_at"],900);self.assertIsNone(r["entry_at"])
         r=track(d,bars+[candle(1800,109,112,107,110)],2100)
         self.assertEqual(r["stage"],"entered");self.assertEqual(r["entry_at"],1800)
+    def test_old_confirmed_setup_is_marked_missed_and_never_backfilled(self):
+        s,a=fixture();s["as_of"]=10800;d=resolve(s,a)
+        # Legacy row persisted with recent-only scan floor; recover the older visible sweep.
+        d["search_at"]=3600;d["published_at"]=10860
+        bars=[candle(600,103,106,98,102),candle(900,103,110,102,109)]
+        bars += [candle(t,110,112,109,110) for t in range(1200,10800,300)]
+        r=track(d,bars,10860)
+        self.assertEqual(r["stage"],"missed")
+        self.assertEqual(r["sweep_at"],600)
+        self.assertEqual(r["confirmation_at"],900)
+        self.assertIsNone(r["entry_at"])
     def test_invalidation(self):
         s,a=fixture();d=resolve(s,a);d["published_at"]=1800
         r=track(d,[candle(600,103,106,94,102)],900)

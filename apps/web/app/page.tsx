@@ -89,7 +89,7 @@ function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history=[
       const buy=vision.side==="buy";
       for(const [at,label,color,shape,pos] of [
         [vision.sweep_at,"LIQUIDITY SWEEP","#edb865","circle",buy?"belowBar":"aboveBar"],
-        [vision.confirmation_at,"M5 CONFIRMED · RETEST","#edb865",buy?"arrowUp":"arrowDown",buy?"belowBar":"aboveBar"],
+        [vision.confirmation_at,vision.stage==="missed"?"M5 CONFIRMED · MISSED":"M5 CONFIRMED · RETEST","#edb865",buy?"arrowUp":"arrowDown",buy?"belowBar":"aboveBar"],
         [vision.entry_at,buy?"BUY PAPER ENTRY":"SELL PAPER ENTRY",buy?"#35c69a":"#f07a84",buy?"arrowUp":"arrowDown",buy?"belowBar":"aboveBar"]
       ] as const)if(at!=null&&times.has(at))marks.push({time:at as UTCTimestamp,position:pos,shape,color,text:label,size:1.4});
     }
@@ -140,7 +140,7 @@ function Chart({data,frame,markersOn,mapOn,healthy,plan,fitPlan,signal,history=[
         if(activePlan.confirmation?.m5_shift_level!=null){lines.current.push(s.createPriceLine({price:activePlan.confirmation.m5_shift_level,color:"#edb865",lineWidth:1,lineStyle:LineStyle.Dotted,axisLabelVisible:true,title:"M5 SHIFT"}));}
         const side=activePlan.side.toUpperCase();
         for(const [name,price,color,style] of [
-          [side+((signal?.filled_at!=null||vision?.entry_at!=null)?" PAPER ENTRY":activePlan.entry_mode==="next_open"?" EST. NEXT OPEN":" ENTRY (RETEST)"),activePlan.entry,"#61bceb",LineStyle.Solid],
+          [side+(vision?.stage==="missed"?" MISSED PLAN":(signal?.filled_at!=null||vision?.entry_at!=null)?" PAPER ENTRY":activePlan.entry_mode==="next_open"?" EST. NEXT OPEN":" ENTRY (RETEST)"),activePlan.entry,"#61bceb",LineStyle.Solid],
           [side+" SL",activePlan.stop_loss,"#ed7480",LineStyle.Solid],
           ...activePlan.targets.map((t,i)=>["TP"+(i+1)+" · "+(i+1)+"R"+(signal?.hits.some(h=>h.tp===i+1)?" ✓":""),t.price,"#39cfa0",LineStyle.Dashed] as const)
         ] as const){
