@@ -9,7 +9,7 @@ export type Signal = {
 export const signalStatus=(s:Signal)=>s.state==="ready"?s.side.toUpperCase()+" READY":s.state==="active"?s.side.toUpperCase()+" ACTIVE":s.state==="win"?"WIN":s.state==="loss"?"LOSS":s.state==="breakeven"?"BREAK EVEN":s.state.toUpperCase();
 export const priceText=(n:number)=>n.toLocaleString("en-US",{useGrouping:false,maximumFractionDigits:8});
 export function signalMessage(market:string,plan:PricePlan,signal:Signal|null){
-  const header=(signal?.method==="liquidity-v41"?"V4.1 PAPER RESEARCH · ":signal?.method?.startsWith("liquidity-v4")?"V4 PAPER RESEARCH · ":signal?.method==="price-action-v3"?"V3 PAPER RESEARCH · ":signal?.method==="apa-structure-v2"?"V2 PAPER TEST · ":"")+market+" · "+(signal?signalStatus(signal):plan.side.toUpperCase()+" WATCH — UNCONFIRMED");
+  const header=(signal?.method==="liquidity-v42"?"V4.2 PAPER RESEARCH · ":signal?.method==="liquidity-v41"?"V4.1 PAPER RESEARCH · ":signal?.method?.startsWith("liquidity-v4")?"V4 PAPER RESEARCH · ":signal?.method==="price-action-v3"?"V3 PAPER RESEARCH · ":signal?.method==="apa-structure-v2"?"V2 PAPER TEST · ":"")+market+" · "+(signal?signalStatus(signal):plan.side.toUpperCase()+" WATCH — UNCONFIRMED");
   const values=[[plan.entry_mode==="next_open"&&signal?.filled_at==null?"Est. entry":"Entry",priceText(plan.entry)],["SL",priceText(plan.stop_loss)],...plan.targets.map((t,i)=>["TP"+(i+1),priceText(t.price)])];
   const footer=plan.entry_mode==="next_open"?"Experimental paper setup · next-open fill"+(signal?.filled_at==null?" estimate":""):"Experimental research setup · conditional retest";
   return {header,values,footer,text:[header,...values.map(([label,value])=>label+": "+value),footer].join("\n")};

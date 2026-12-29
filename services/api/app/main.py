@@ -49,6 +49,7 @@ async def health(request:Request):
     m=request.app.state.monitor
     return {"status":"ok","tick_feed":m.tick_state,"catalog":m.catalog,"worker_enabled":settings.monitor_enabled,
             "ready_markets":sum(a.get("status")!="unavailable" for a in m.analysis.values()),
+            "v42_ready_markets":sum(a.get("research_v42",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v41_ready_markets":sum(a.get("research_v41",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v4_ready_markets":sum(a.get("research_v4",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
@@ -78,7 +79,7 @@ def market_watch(analysis, quote, chart_map, signal=None):
 def v2_market_watch(analysis,quote,signal=None,version="research_v2"):
     if not analysis or analysis.get("status")=="loading": return "loading"
     if analysis.get("status")=="unavailable" or analysis.get("issues") or not quote or quote.get("stale"): return "unavailable"
-    if version in ("research_v4","research_v41") and (analysis.get("execution_issues",{}).get("M5") or analysis.get(version,{}).get("watch") in (None,"unavailable")): return "unavailable"
+    if version in ("research_v4","research_v41","research_v42") and (analysis.get("execution_issues",{}).get("M5") or analysis.get(version,{}).get("watch") in (None,"unavailable")): return "unavailable"
     return signal_watch(signal) or analysis.get(version,{}).get("watch","wait")
 
 
@@ -98,6 +99,7 @@ async def markets(request:Request):
                      "direction":a.get("direction"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
                      "research_watch":v2_market_watch(a,quote,visible_signal(m.refined_signals.latest(s),now)),
                      "advanced_watch":v2_market_watch(a,quote,visible_signal(m.advanced_signals.latest(s),now),"research_v3"),
+                     "internal_watch":v2_market_watch(a,quote,visible_signal(m.internal_signals.latest(s),now),"research_v42"),
                      "selective_watch":v2_market_watch(a,quote,visible_signal(m.selective_signals.latest(s),now),"research_v41"),
                      "liquidity_watch":v2_market_watch(a,quote,visible_signal(m.liquidity_signals.latest(s),now),"research_v4")})
     return {"markets":rows,"timeframes":list(TIMEFRAMES),"tick_feed":m.tick_state,"catalog":m.catalog}
@@ -111,7 +113,7 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     result_map,latest=workspace_map(m,request.app.state.reviewer,symbol,int(time.time()))
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
-        "analysis":analytic,"selective_signal":visible_signal(m.selective_signals.latest(symbol),int(time.time())),"selective_history":m.selective_signals.for_symbol(symbol),"liquidity_signal":visible_signal(m.liquidity_signals.latest(symbol),int(time.time())),"advanced_signal":visible_signal(m.advanced_signals.latest(symbol),int(time.time())),"research_signal":visible_signal(m.refined_signals.latest(symbol),int(time.time())),"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) or timeframe in a.get("execution_issues",{}) else None,
+        "analysis":analytic,"internal_signal":visible_signal(m.internal_signals.latest(symbol),int(time.time())),"internal_history":m.internal_signals.for_symbol(symbol),"selective_signal":visible_signal(m.selective_signals.latest(symbol),int(time.time())),"selective_history":m.selective_signals.for_symbol(symbol),"liquidity_signal":visible_signal(m.liquidity_signals.latest(symbol),int(time.time())),"advanced_signal":visible_signal(m.advanced_signals.latest(symbol),int(time.time())),"research_signal":visible_signal(m.refined_signals.latest(symbol),int(time.time())),"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) or timeframe in a.get("execution_issues",{}) else None,
         "price_increment":MARKET_META.get(symbol,{}).get("pip"),"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
@@ -151,7 +153,7 @@ async def structure(request:Request,symbol:str="V25",timeframe:str="M15"):
 
 @app.get("/api/journal")
 async def journal(request:Request):
-    return {"events":request.app.state.monitor.journal.history(),"signals":request.app.state.monitor.signals.history(),"research_signals":request.app.state.monitor.refined_signals.history(),"advanced_signals":request.app.state.monitor.advanced_signals.history(),"selective_signals":request.app.state.monitor.selective_signals.history(),"liquidity_signals":request.app.state.monitor.liquidity_signals.history()}
+    return {"events":request.app.state.monitor.journal.history(),"signals":request.app.state.monitor.signals.history(),"research_signals":request.app.state.monitor.refined_signals.history(),"advanced_signals":request.app.state.monitor.advanced_signals.history(),"internal_signals":request.app.state.monitor.internal_signals.history(),"selective_signals":request.app.state.monitor.selective_signals.history(),"liquidity_signals":request.app.state.monitor.liquidity_signals.history()}
 
 @app.post("/api/ai/review")
 async def review(request:Request,x_analysis_code:str=Header(default="")):

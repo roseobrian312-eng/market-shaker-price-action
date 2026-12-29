@@ -137,7 +137,8 @@ class SignalJournal:
         from app.advanced import VERSION as V3
         from app.liquidity import A
         from app.selective import VERSION as V41
-        tables={VERSION:"apa_signals",V2:"apa_signals_v2",V3:"apa_signals_v3",A:"apa_signals_v4",V41:"apa_signals_v41"}
+        from app.internal import VERSION as V42
+        tables={VERSION:"apa_signals",V2:"apa_signals_v2",V3:"apa_signals_v3",A:"apa_signals_v4",V41:"apa_signals_v41",V42:"apa_signals_v42"}
         if model not in tables: raise ValueError("Unsupported signal journal")
         self.db=db;self.model=model;self.table=tables[model]
         self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table}(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,ready_at INTEGER NOT NULL,payload TEXT NOT NULL)")
@@ -158,9 +159,10 @@ class SignalJournal:
         if analysis["issues"]: return previous
         from app.liquidity import A, candidate_v4
         from app.selective import VERSION as V41, candidate as selective_candidate
+        from app.internal import VERSION as V42, candidate as internal_candidate
         window=context(history,now)
-        execution="M5" if self.model in (A,V41) else "M15"
-        if self.model in (A,V41):
+        execution="M5" if self.model in (A,V41,V42) else "M15"
+        if self.model in (A,V41,V42):
             window["M5"]=closed_candles(history.get("M5",[]),300,now)[-WINDOW:]
             if data_issue(window["M5"],300,now):return previous
         if previous and previous["state"] in ("ready","active"):
@@ -171,7 +173,9 @@ class SignalJournal:
             if previous["state"] in ("ready","active"): return previous
         from app.refined import candidate_v2, VERSION as V2
         from app.advanced import candidate_v3, VERSION as V3
-        if self.model==V41:
+        if self.model==V42:
+            new=internal_candidate(symbol,window,now,increment)
+        elif self.model==V41:
             new=selective_candidate(symbol,window,now,increment)
         elif self.model==A:
             new=candidate_v4(symbol,window,now,increment)

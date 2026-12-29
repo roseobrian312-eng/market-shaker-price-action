@@ -53,7 +53,7 @@ def _pools(h,frame,cache):
         return result
     return _memo(cache,("v4-pools",*_key(frame,bars)),make)
 
-def _available_pools(h,side,cutoff,cache=None,pool_provider=None):
+def _available_pools(h,side,cutoff,cache=None,pool_provider=None,pool_frames=POOL_FRAMES):
     """Pools known before cutoff, never breached before the recent M5 search.
 
     Use the source frame from anchor confirmation until M5 coverage begins.
@@ -63,8 +63,8 @@ def _available_pools(h,side,cutoff,cache=None,pool_provider=None):
     bars=h["M5"];start=bars[0]["time"];buy=side=="buy";key="low" if buy else "high"
     def breached(c,p):return c[key]<p if buy else c[key]>p
     out=[]
-    for f in POOL_FRAMES:
-        high=h[f];sec=FRAMES[f]
+    for f in pool_frames:
+        high=h[f];sec=FRAMES_V4[f]
         for a in (pool_provider or _pools)(h,f,cache):
             if a["side"]!=side or a["known_at"]>cutoff:continue
             p=a["price"]
@@ -79,14 +79,14 @@ def _available_pools(h,side,cutoff,cache=None,pool_provider=None):
             out.append(a)
     return out
 
-def _sweeps(h,side,cache=None,pool_provider=None):
+def _sweeps(h,side,cache=None,pool_provider=None,pool_frames=POOL_FRAMES,sweep_window=SWEEP_WINDOW):
     bars=h["M5"];buy=side=="buy";key="low" if buy else "high"
-    first_recent=bars[-SWEEP_WINDOW]["time"]; now=bars[-1]["time"]+300
+    first_recent=bars[-sweep_window]["time"]; now=bars[-1]["time"]+300
     out=[]
-    for a in _available_pools(h,side,now-300,cache,pool_provider):
+    for a in _available_pools(h,side,now-300,cache,pool_provider,pool_frames):
         level=a["price"]
         # Fast rejection before scanning the whole window.
-        recent=bars[-SWEEP_WINDOW:]
+        recent=bars[-sweep_window:]
         if not any(c[key]<level if buy else c[key]>level for c in recent):continue
         first=next((i for i,c in enumerate(bars) if c["time"]>=a["known_at"] and (c[key]<level if buy else c[key]>level)),None)
         if first is None or bars[first]["time"]<first_recent:continue
@@ -98,7 +98,7 @@ def _sweeps(h,side,cache=None,pool_provider=None):
         after=bars[reclaim+1:]
         if any((c["close"]<=level or c[key]<extreme) if buy else (c["close"]>=level or c[key]>extreme) for c in after):continue
         out.append({"anchor":a,"side":side,"first":first,"reclaim":reclaim,"extreme":extreme,"at":bars[first]["time"],"reclaim_at":bars[reclaim]["time"]+300})
-    return sorted(out,key=lambda s:(-s["at"],POOL_FRAMES.index(s["anchor"]["frame"]),abs(s["anchor"]["price"]-s["extreme"])))
+    return sorted(out,key=lambda s:(-s["at"],pool_frames.index(s["anchor"]["frame"]),abs(s["anchor"]["price"]-s["extreme"])))
 
 def _shift(h,sweep,pivots):
     bars=h["M5"];buy=sweep["side"]=="buy";kind="swing_high" if buy else "swing_low"

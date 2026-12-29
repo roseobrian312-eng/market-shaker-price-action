@@ -240,3 +240,24 @@ actual completed candles, not synthetic examples, and are not live signals.
 The backtest panel can replay other windows using the same engine. Audit
 results exclude spreads, slippage, fees and account constraints, and the
 smaller sample is not validation of profitability or LowKeyFX's exact rules.
+
+### V4.2 — Internal liquidity (expanded paper research)
+
+H4 protected external direction remains the anchor. D1 and H1 are contextual,
+not hard alignment gates. M30/M15 internal pools must be confirmed local
+extremes with meaningful departure or near-equal extremes, belong to the
+current intact H4 leg, and be fresh. Only the nearest meaningful sweep watch
+and nearest strong directional H1/H4/D1 target are shown. The visual
+progression is watch → sweep/reclaim → closed M5 shift → retest → simulated
+fill. A blocked shift or unavailable structural target is not an entry.
+The sweep/shift window is up to two hours, the retest window one hour.
+Minimum clearance is 2R. Stop and target lifecycle is unchanged.
+V4.1 remains independently journaled. V4.2-A additionally allows M5
+internal sweep pools and is available for historical comparison only;
+it was materially worse in the same-window audit. V4.2 excludes those M5
+pools; M5 remains the confirmation timeframe. The narrower model was
+selected after observing the expanded test; reused-window results are
+exploratory and do not establish a profitable edge. Both models use paper
+entries only. Past entries shows up to eight most recent filled audit
+samples per market (bounded for download size; total shown), selected by time
+rather than results. Backtest supports the complete replay.
