@@ -14,7 +14,7 @@ from app.journal import Journal
 from app.monitor import Monitor
 from app.ai import AIReviewer, market_context
 from app.vision import AIChartAnalyst
-from app.vision_v2 import ConfirmationTracker, EXECUTION_POLICY
+from app.vision_v2 import ConfirmationTracker, EXECUTION_POLICY, CANDLE_DATA_POLICY
 from app.price_map import current_map, empty_catalog
 from app.signals import visible_signal, signal_watch, VERSION
 from app.backtest import Backtests, MODELS, MANAGEMENTS
@@ -63,7 +63,7 @@ async def health(request:Request):
             "v42_ready_markets":sum(a.get("research_v42",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v41_ready_markets":sum(a.get("research_v41",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v4_ready_markets":sum(a.get("research_v4",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
-            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"vision_v2":True,"vision_v2_execution":EXECUTION_POLICY,"ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"vision_v2":True,"vision_v2_execution":EXECUTION_POLICY,"vision_v2_candle_data":CANDLE_DATA_POLICY,"ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
 
 def workspace_map(monitor, reviewer, symbol, now):
     analysis=monitor.analysis.get(symbol,{})

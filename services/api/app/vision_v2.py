@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import time
+from types import SimpleNamespace
 
 import httpx
 
@@ -21,6 +22,7 @@ ACTIVE = {"watch", "swept", "review_pending", "ready", "entered"}
 VERSION = "vision-price-action-v2"
 MAX_EVENT_REVIEWS = 24
 EXECUTION_POLICY = "m5_break_next_open"
+CANDLE_DATA_POLICY = "post_close_snapshot_v1"
 
 
 def projection(analysis, base, reference, pip):
@@ -221,6 +223,39 @@ def advance(state,rows,now):
     return d
 
 
+def reconcile_break(state,rows,now,allow_resume=True):
+    """Withdraw old or revised evidence; preserve the original observation for audit."""
+    at=state.get("confirmation_at")
+    if state.get("execution_policy")!=EXECUTION_POLICY or at is None:return state
+    by_time={c["time"]:c for c in rows}
+    previous,bar=by_time.get(at-300),by_time.get(at)
+    if previous is None or bar is None:return state
+    sign=1 if state["side"]=="buy" else -1
+    level=state["confirmation"]["price"]
+    valid=sign*(previous["close"]-level)<=0 and sign*(bar["close"]-level)>0
+    if valid and previous["close"]==state.get("previous_close") and bar["close"]==state.get("break_close"):return state
+    old={k:state.get(k) for k in ("stage","confirmation_at","approved_at","entry_at","previous_close","break_close","plan","hit_count","reason")}
+    correction={"at":now,"original":old,"finalized_previous_close":previous["close"],"finalized_break_close":bar["close"],
+                "reason":"Finalized M5 candle differs from the original confirmation evidence."}
+    d={**state,"data_correction":correction,"correction_count":state.get("correction_count",0)+1}
+    d.pop("pending_verdict",None)
+    d.pop("gap",None)
+    plan=state.get("watch_plan") or state["plan"]
+    # Re-arm only a still-live, unfilled plan that has neither hit its original
+    # structural stop nor completed its objective. Never reconstruct a fill.
+    post=[c for c in rows if c["time"]>=max(at,state.get("tracking_from",state["published_at"]))]
+    intact=bool(post) and all(sign*((c["low"] if sign==1 else c["high"])-plan["stop_loss"])>0 and
+                              sign*((c["high"] if sign==1 else c["low"])-plan["target"])<0 for c in post)
+    resume=allow_resume and state.get("entry_at") is None and state["stage"] in ("watch","review_pending","ready","missed","rejected","review_failed") and now<state["published_at"]+TTL and intact
+    d.update(stage="watch" if resume else "unverified",plan=plan,sweep_at=None,confirmation_at=None,
+             approved_at=None,entry_at=None,previous_close=None,break_close=None,hit_count=0,
+             review_status="not_requested" if resume else "withdrawn",tracking_from=now,
+             last_processed=((now+299)//300)*300-300,
+             reason="Earlier confirmation withdrawn: finalized M5 close differs. Waiting for a new M5 break." if resume else
+                    "Earlier observation withdrawn: finalized M5 evidence differs; no verified paper outcome.")
+    return d
+
+
 def ai_candidate(v):
     """Reuse V1's independently chosen geometry without changing its engine."""
     if v.get("stale") or v.get("stage") not in ("watch","swept","ready") or v.get("side") not in ("buy","sell"):
@@ -257,7 +292,7 @@ class ConfirmationTracker:
         self.db.commit()
 
     def fresh(self,monitor,symbol,now):
-        q=monitor.quote(symbol);rows=monitor.history.get(symbol,{}).get("M5",[])
+        q=monitor.quote(symbol);rows=monitor.finalized_candles(symbol,"M5")
         closed=closed_candles(rows,300,now)
         return bool(q and not q.get("stale") and monitor.tick_state=="connected" and not data_issue(rows,300,now) and closed and closed[-1]["time"]+300==now//300*300)
 
@@ -269,7 +304,7 @@ class ConfirmationTracker:
         end=max(d["published_at"]//300*300-300,d["last_processed"])
         for c in rows:
             if start<=c["time"]<=end and c["time"]+300<=now:
-                merged.setdefault(c["time"],{k:c[k] for k in ("time","open","high","low","close")})
+                merged[c["time"]]={k:c[k] for k in ("time","open","high","low","close")}
         candles=sorted(merged.values(),key=lambda c:c["time"])
         if len(candles)>600:candles=candles[:300]+candles[-300:]
         if candles!=existing:
@@ -282,11 +317,24 @@ class ConfirmationTracker:
 
     def update(self,monitor,symbol,now):
         if not self.fresh(monitor,symbol,now):return
-        rows=monitor.history.get(symbol,{}).get("M5",[])
+        rows=monitor.finalized_candles(symbol,"M5")
         records=self.records(symbol)
+        # Audit recent saved confirmations, even terminal ones, against final data.
+        # Invalid observations cannot survive in the paper journal or win counters.
+        active_key=next((d["event_key"] for d in records if d["stage"] in ACTIVE),None)
+        for i,record in enumerate(records):
+            corrected=reconcile_break(record,rows,now,allow_resume=active_key==record["event_key"] or (active_key is None and i==0))
+            if corrected!=record:
+                self.save(corrected);self.archive(corrected,rows,now);records[i]=corrected
         active=next((d for d in records if d["stage"] in ACTIVE),None)
         if active:
             updated=advance(migrate_watch(active,now),rows,now)
+            verdict=updated.get("pending_verdict")
+            if verdict and updated["stage"]=="review_pending" and not updated.get("gap"):
+                updated=apply_review(updated,verdict["approved"],verdict["reason"],now)
+                updated.pop("pending_verdict",None)
+            elif updated["stage"]!="review_pending":
+                updated.pop("pending_verdict",None)
             if updated!=active:self.save(updated)
             self.archive(updated,rows,now)
             if updated["stage"] in ACTIVE:return
@@ -306,7 +354,10 @@ class ConfirmationTracker:
         records=self.records(symbol)
         active=next((d for d in records if d["stage"] in ACTIVE),None)
         fresh=self.fresh(monitor,symbol,now)
-        history=[{**d,"stale":not fresh or bool(d.get("gap"))} for d in records]
+        rows=monitor.finalized_candles(symbol,"M5") if fresh else []
+        def stale(d):
+            return not fresh or bool(d.get("gap")) or reconcile_break(d,rows,now)!=d
+        history=[{**d,"stale":stale(d)} for d in records]
         stats=self.db.execute("""SELECT count(*),sum(json_extract(payload,'$.confirmation_at') IS NOT NULL),
             sum(json_extract(payload,'$.approved_at') IS NOT NULL),sum(json_extract(payload,'$.entry_at') IS NOT NULL),
             sum(json_extract(payload,'$.stage')='target'),sum(json_extract(payload,'$.stage')='stopped'),
@@ -314,7 +365,7 @@ class ConfirmationTracker:
         totals=dict(zip(("watches","shifts","approved","entries","targets","stops","tp1_plus"),(x or 0 for x in stats)))
         # Keep the V1 chart map available if it has an active independent AI plan.
         selected=active or (v1 if v1.get("plan") and v1.get("stage")=="entered" else (records[0] if records else v1))
-        return {**selected,"stale":not fresh or bool(selected.get("gap")),"history":history+(v1.get("history") or []),"latest_review":selected,"v2_stats":totals}
+        return {**selected,"stale":stale(selected),"history":history+(v1.get("history") or []),"latest_review":selected,"v2_stats":totals}
 
     async def tracking_loop(self,monitor):
         while True:
@@ -324,17 +375,16 @@ class ConfirmationTracker:
             await asyncio.sleep(15)
 
     async def review(self,monitor,d):
-        key=d["event_key"]+(":m5-break" if d.get("execution_policy")==EXECUTION_POLICY else ":shift")
         # A single shared budget/lock prevents automatic V1 and V2 races.
         async with self.reviewer.lock:
             now=int(time.time())
             row=self.db.execute("SELECT payload FROM vision2_setups WHERE event_key=?",(d["event_key"],)).fetchone()
             if not row:return
             d=json.loads(row[0])
-            if d["stage"]!="review_pending" or d.get("gap") or not self.fresh(monitor,d["symbol"],now):return
+            if d["stage"]!="review_pending" or d.get("gap") or d.get("pending_verdict") or not self.fresh(monitor,d["symbol"],now):return
             if d.get("execution_policy")!=EXECUTION_POLICY:return
-            key=d["event_key"]+":m5-break"
-            if self.db.execute("SELECT 1 FROM ai_log WHERE event_key=?",(key,)).fetchone():
+            key=d["event_key"]+":m5-break:"+str(d["confirmation_at"])
+            if self.db.execute("SELECT 1 FROM ai_log WHERE event_key=?",(key,)).fetchone() or (d.get("review_status")=="reviewing" and not d.get("data_correction") and self.db.execute("SELECT 1 FROM ai_log WHERE event_key=?",(d["event_key"]+":m5-break",)).fetchone()):
                 d.update(stage="review_failed",review_status="failed",reason="Previous AI request was interrupted; no paper entry.");self.save(d);return
             day=now//86400*86400
             used=self.db.execute("SELECT count(*) FROM ai_log WHERE at>=? AND event_key LIKE 'vision2:%'",(day,)).fetchone()[0]
@@ -342,7 +392,15 @@ class ConfirmationTracker:
                 if d["review_status"]!="budget":
                     d.update(review_status="budget",reason="AI budget reached; confirmation remains unapproved.");self.save(d)
                 return
-            try:snap=capture(monitor,d["symbol"],now)
+            rows=monitor.finalized_candles(d["symbol"],"M5")
+            checked=reconcile_break(d,rows,now)
+            if checked!=d:
+                self.save(checked);self.archive(checked,rows,now);return
+            # Feed the independent V1 image renderer a final-only snapshot
+            # without changing V1's model, prompt, or implementation.
+            final_monitor=SimpleNamespace(quote=monitor.quote,tick_state=monitor.tick_state,
+                history={d["symbol"]:{f:monitor.finalized_candles(d["symbol"],f) for f in FRAMES}})
+            try:snap=capture(final_monitor,d["symbol"],now)
             except ValueError:return
             self.db.execute("INSERT INTO ai_log(at,event_key) VALUES (?,?)",(now,key));self.db.commit()
             d.update(review_status="reviewing",reason="OpenAI is checking the six charts and M5 confirmation.");self.save(d)
@@ -367,8 +425,12 @@ class ConfirmationTracker:
             self.update(monitor,d["symbol"],now)
             latest=json.loads(self.db.execute("SELECT payload FROM vision2_setups WHERE event_key=?",(d["event_key"],)).fetchone()[0])
             if latest["stage"]!="review_pending" or latest.get("confirmation_at")!=d.get("confirmation_at") or latest.get("execution_policy")!=d.get("execution_policy"):return
-            if answer is None or not self.fresh(monitor,d["symbol"],now) or latest.get("gap"):
-                latest.update(stage="review_failed",review_status="failed",reason="AI confirmation unavailable or market data incomplete; no paper entry.")
+            if answer is None:
+                latest.update(stage="review_failed",review_status="failed",reason="AI confirmation unavailable; no paper entry.")
+            elif not self.fresh(monitor,d["symbol"],now) or latest.get("gap"):
+                # An AI answer arriving at a boundary is not an error and must
+                # not authorize a fill before finalized history is caught up.
+                latest.update(pending_verdict=answer,review_status="awaiting_final_data",reason="AI review returned; waiting for finalized M5 data before applying it.")
             else:latest=apply_review(latest,answer["approved"],answer["reason"],now)
             self.save(latest)
 
@@ -378,7 +440,7 @@ class ConfirmationTracker:
                 try:
                     candidates=[json.loads(r[0]) for r in self.db.execute("SELECT payload FROM vision2_setups WHERE json_extract(payload,'$.stage')='review_pending' ORDER BY at")]
                     for d in candidates:
-                        if self.fresh(monitor,d["symbol"],int(time.time())) and not d.get("gap"):
+                        if self.fresh(monitor,d["symbol"],int(time.time())) and not d.get("gap") and not d.get("pending_verdict"):
                             await self.review(monitor,d)
                             break
                 except Exception:logger.exception("V2 confirmation worker failed")

@@ -12,6 +12,17 @@ from app.selective import VERSION as V41, watch as watch_v41
 from app.internal import VERSION as V42, watch as watch_v42
 from app.structure import closed_candles, data_issue, analyse_structure
 
+# A cached forming candle does not become final merely because wall time
+# crossed its end. Require a request started after the boundary's settling
+# window and a subsequent bucket in the actual Deriv history response.
+FINALIZATION_GRACE=5
+
+def finalized_watermark(rows,seconds,request_started):
+    if not rows:return None
+    elapsed_boundary=(request_started-FINALIZATION_GRACE)//seconds*seconds
+    next_bucket=rows[-1]["time"]
+    return min(elapsed_boundary,next_bucket)-seconds
+
 class Monitor:
     def __init__(self,journal):
         self.journal=journal
@@ -27,6 +38,7 @@ class Monitor:
         self.history={s:{} for s in SYMBOLS}
         self.quotes={}
         self.last_fetch={}
+        self.finalized_through={}
         self.errors={}
         self.analysis={}
         self.tick_state="starting"
@@ -58,10 +70,12 @@ class Monitor:
             self.quotes[symbol]={"price":quote,"time":epoch}
 
     async def refresh(self,symbol,frame):
-        self.last_attempt[(symbol,frame)]=int(time.time())
+        started=int(time.time())
+        self.last_attempt[(symbol,frame)]=started
         try:
             data=await self.pool.get(symbol,frame)
             self.history[symbol][frame]=data
+            self.finalized_through[(symbol,frame)]=finalized_watermark(data,TIMEFRAMES[frame],started)
             self.last_fetch[(symbol,frame)]=int(time.time())
             self.errors.pop((symbol,frame),None)
         except Exception as exc:
@@ -85,9 +99,10 @@ class Monitor:
             for symbol in SYMBOLS:
                 for frame,seconds in TIMEFRAMES.items():
                     last=self.last_fetch.get((symbol,frame),0)
+                    verified=self.finalized_through.get((symbol,frame))
                     # Refresh near each candle close, and refresh current candle periodically.
                     boundary=now//seconds*seconds
-                    if now-self.last_attempt.get((symbol,frame),0)>=25 and (not last or ((now>=boundary+5) and last<boundary+5) or now-last>=min(seconds,300)):
+                    if now-self.last_attempt.get((symbol,frame),0)>=25 and (not last or ((now>=boundary+FINALIZATION_GRACE) and (verified is None or verified<boundary-seconds)) or now-last>=min(seconds,300)):
                         jobs.append(self.refresh(symbol,frame))
             await asyncio.gather(*jobs)
             now=int(time.time())
@@ -167,6 +182,10 @@ class Monitor:
                     self.analysis[symbol]={"symbol":symbol,"as_of":now,"status":"unavailable",
                       "reason":"Analysis failed; retrying.","issues":{"engine":type(exc).__name__},"frames":{},"setup":None}
             await asyncio.sleep(5)
+
+    def finalized_candles(self,symbol,frame):
+        through=self.finalized_through.get((symbol,frame))
+        return [c for c in self.history.get(symbol,{}).get(frame,[]) if through is not None and c["time"]<=through]
 
     def quote(self,symbol):
         q=self.quotes.get(symbol)
