@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
-from app.vision_v2 import projection, arm, advance, apply_review, ConfirmationTracker
+from app.vision_v2 import projection, arm, advance, apply_review, ConfirmationTracker, migrate_watch, ai_candidate, EXECUTION_POLICY
 
 def fixture():
     pivots=[{"kind":"swing_low","price":90,"time":300},{"kind":"swing_high","price":105,"time":600},{"kind":"swing_low","price":88,"time":900},{"kind":"swing_high","price":110,"time":1200}]
@@ -18,6 +18,7 @@ class ConfirmationTests(unittest.TestCase):
     def setUp(self):
         self.candidate=projection(fixture(),{},102,1)
         self.d=arm(self.candidate,"V25",1501)
+        self.d.pop("execution_policy")
 
     def shifted(self):
         return advance(self.d,[candle(1800,103,104,98,102),candle(2100,102,108,101,107)],2400)
@@ -106,7 +107,7 @@ class ConfirmationTests(unittest.TestCase):
         reviewer=SimpleNamespace(db=db,lock=asyncio.Lock(),count=lambda:100)
         analyst=SimpleNamespace(db=db,reviewer=reviewer)
         t=ConfirmationTracker(analyst,None)
-        d=self.shifted();t.save(d)
+        d=advance(arm(self.candidate,"V25",1501),[candle(1500,102,104,101,103),candle(1800,103,104,102,104),candle(2100,104,108,103,107)],2400);t.save(d)
         t=ConfirmationTracker(analyst,None)
         self.assertEqual(t.records("V25")[0]["confirmation_at"],2100)
         with patch.object(t,"fresh",return_value=True),patch("app.vision_v2.settings.ai_daily_limit",100):
@@ -114,5 +115,79 @@ class ConfirmationTests(unittest.TestCase):
         self.assertEqual(t.records("V25")[0]["review_status"],"budget")
         self.assertEqual(db.execute("SELECT count(*) FROM ai_log").fetchone()[0],0)
         db.close()
+
+class SimpleBreakTests(unittest.TestCase):
+    def setUp(self):
+        self.d=arm(projection(fixture(),{},102,1),"V25",1501)
+
+    def pending(self):
+        return advance(self.d,[candle(1500,102,104,101,103),candle(1800,103,108,102,107)],2100)
+
+    def test_buy_no_sweep_no_retest(self):
+        d=self.pending()
+        self.assertEqual((d["stage"],d["confirmation_at"],d["sweep_at"]),("review_pending",1800,None))
+        d=apply_review(d,True,"Approved",2110)
+        d=advance(d,[candle(2100,107,109,106,108),candle(2400,108,110,107,109)],2700)
+        self.assertEqual((d["stage"],d["entry_at"],d["plan"]["entry"]),("entered",2400,108))
+        self.assertEqual(d["plan"]["stop_loss"],89)
+        self.assertEqual(d["plan"]["targets"],[127,146,165])
+        self.assertEqual(d["watch_plan"]["entry"],105)
+        self.assertEqual(d["confirmation"]["price"],105)
+
+    def test_sell_no_sweep_no_retest(self):
+        d={**self.d,"side":"sell","liquidity":{"price":100},"confirmation":{"price":95,"time":600},
+           "plan":{"entry":95,"stop_loss":111,"target":30,"targets":[79,63,47,31],"rr":4}}
+        d=advance(d,[candle(1500,98,99,96,97),candle(1800,97,98,92,93)],2100)
+        self.assertEqual(d["stage"],"review_pending")
+        d=apply_review(d,True,"Approved",2100)
+        d=advance(d,[candle(2100,93,94,72,74)],2400)
+        self.assertEqual((d["stage"],d["entry_at"],d["plan"]["entry"],d["hit_count"]),("entered",2100,93,1))
+        self.assertEqual(d["plan"]["targets"],[75,57,39])
+
+    def test_old_break_not_retroactively_filled(self):
+        d=advance(self.d,[candle(1500,103,108,102,107),candle(1800,107,110,106,109)],2100)
+        self.assertEqual(d["stage"],"watch")
+        d=advance(d,[candle(1800,107,110,106,109),candle(2100,109,110,102,104),candle(2400,104,110,103,109)],2700)
+        self.assertEqual(d["confirmation_at"],2400)
+
+    def test_no_fill_without_approval(self):
+        d=advance(self.pending(),[candle(2100,107,120,106,119)],2400)
+        self.assertEqual(d["stage"],"review_pending")
+        self.assertIsNone(d["entry_at"])
+        self.assertEqual(apply_review(d,False,"Rejected",2400)["stage"],"rejected")
+
+    def test_open_beyond_objective_or_no_room(self):
+        d=apply_review(self.pending(),True,"Approved",2100)
+        for price in (170,150,104):
+            result=advance(d,[candle(2100,price,price+1,price-1,price)],2400)
+            self.assertEqual(result["stage"],"missed")
+            self.assertIsNone(result["entry_at"])
+
+    def test_fill_candle_stop_first(self):
+        d=apply_review(self.pending(),True,"Approved",2100)
+        d=advance(d,[candle(2100,108,150,88,95)],2400)
+        self.assertEqual((d["stage"],d["entry_at"],d["hit_count"]),("stopped",2100,0))
+
+    def test_migrate_only_unfilled_preserving_geometry_and_ttl(self):
+        d={**self.d,"stage":"ready","confirmation_at":900,"approved_at":1200}
+        d.pop("execution_policy")
+        migrated=migrate_watch(d,2120)
+        self.assertEqual(migrated["execution_policy"],EXECUTION_POLICY)
+        self.assertEqual(migrated["plan"],d["plan"])
+        self.assertEqual(migrated["published_at"],d["published_at"])
+        self.assertEqual((migrated["stage"],migrated["last_processed"]),("watch",2100))
+        self.assertIsNone(migrated["approved_at"])
+        self.assertEqual(migrate_watch(migrated,2400),migrated)
+        entered={**d,"stage":"entered","entry_at":1500}
+        self.assertEqual(migrate_watch(entered,2120),entered)
+
+    def test_v1_candidate_keeps_original_prices(self):
+        v={**self.d,"stage":"watch","event_key":"v1:original","stale":False}
+        c=ai_candidate(v)
+        self.assertEqual(c["plan"],v["plan"])
+        self.assertEqual(c["confirmation"],v["confirmation"])
+        self.assertEqual(c["source_event_key"],"v1:original")
+        self.assertNotIn("execution_policy",c)
+        self.assertIsNone(ai_candidate({**v,"stage":"entered"}))
 
 if __name__=="__main__":unittest.main()
