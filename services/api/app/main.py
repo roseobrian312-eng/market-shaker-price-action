@@ -145,7 +145,7 @@ async def ai_history(request:Request,symbol:str,event_key:str):
 @app.post("/api/backtest")
 async def start_backtest(request:Request,symbol:str="V25",days:int=7,model:str=VERSION,management:str="ladder",offset:int=0,x_analysis_code:str=Header(default="")):
     select(symbol)
-    if days not in (7,30) or offset not in (0,days,2*days): raise HTTPException(400,"Choose a recent, preceding, or third 7/30-day period")
+    if days not in (7,30,60,90) or offset not in ((0,days,2*days) if days in (7,30) else (0,)): raise HTTPException(400,"Choose a recent 7, 30, 60 or 90-day period (older comparison windows: 7 or 30 days)")
     if model not in MODELS or management not in MANAGEMENTS: raise HTTPException(400,"Unsupported research model or exit policy")
     if settings.analysis_access_code and not hmac.compare_digest(x_analysis_code.encode(),settings.analysis_access_code.encode()):
         raise HTTPException(403,"Valid private analysis access code required.")
@@ -154,7 +154,7 @@ async def start_backtest(request:Request,symbol:str="V25",days:int=7,model:str=V
 @app.get("/api/backtest")
 async def get_backtest(request:Request,symbol:str="V25",days:int=7,model:str=VERSION,management:str="ladder",offset:int=0):
     select(symbol)
-    if days not in (7,30) or offset not in (0,days,2*days): raise HTTPException(400,"Choose a recent, preceding, or third 7/30-day period")
+    if days not in (7,30,60,90) or offset not in ((0,days,2*days) if days in (7,30) else (0,)): raise HTTPException(400,"Choose a recent 7, 30, 60 or 90-day period (older comparison windows: 7 or 30 days)")
     if model not in MODELS or management not in MANAGEMENTS: raise HTTPException(400,"Unsupported research model or exit policy")
     return request.app.state.backtests.status(symbol,days,model,management,offset)
 

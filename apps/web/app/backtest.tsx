@@ -1,18 +1,21 @@
 "use client";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useMemo,useRef,useState} from "react";
 import {createChart,createSeriesMarkers,CandlestickSeries,ColorType,LineStyle,type AutoscaleInfoProvider,type UTCTimestamp,type ISeriesPrimitive,type IPrimitivePaneView,type IPrimitivePaneRenderer,type SeriesAttachedParameter,type ISeriesApi,type Time,type SeriesMarker} from "lightweight-charts";
-import {priceText,signalStatus,simulate,type Signal} from "./signals";
+import {priceText,signalStatus,accountLedger,type Signal} from "./signals";
 import audit from "./v4-audit.json";
 type Candle={time:number;open:number;high:number;low:number;close:number};
 type Summary={signals:number;filled:number;closed:number;wins:number;losses:number;breakeven:number;win_rate:number|null;unfilled:number;open:number;total_r:number;expectancy_r?:number|null;max_drawdown_r?:number;profit_factor?:number|null;tp1_touched?:number;tp2_touched?:number;tp3_touched?:number};
-type Result={execution_frame?:string;status:string;message?:string;symbol?:string;start?:number;end?:number;method?:string;management?:string;trades?:Signal[];candles?:Candle[];summary?:Summary;comparison?:(Summary&{model:string;management:string})[]};
+type Result={coverage?:{expected_execution_bars:number;available_execution_bars:number;missing_execution_bars:number;skipped_evaluation_bars:number;missing_by_frame:Record<string,number>;unresolved:number};progress?:number;execution_frame?:string;status:string;message?:string;symbol?:string;start?:number;end?:number;method?:string;management?:string;trades?:Signal[];candles?:Candle[];summary?:Summary;comparison?:(Summary&{model:string;management:string})[]};
 const MODELS=[{value:"liquidity-v42",label:"V4.2 · M15/M30 internal sweep, M5 retest"},{value:"liquidity-v42-a",label:"V4.2-A · expanded M5 sweep (audit only)"},{value:"liquidity-v41",label:"V4.1 · selective liquidity, M5 retest"},{value:"apa-r-v1",label:"V1 · original baseline"},{value:"apa-structure-v2",label:"V2 · structure confirmation (test)"},{value:"price-action-v3",label:"V3 · advanced price action (paper)"},{value:"liquidity-v4-a",label:"V4-A · M5 shift, next open"},{value:"liquidity-v4-b",label:"V4-B · M5 shift, retest"},{value:"liquidity-v4-c",label:"V4-C · M5 imbalance retest"},{value:"liquidity-v4-d",label:"V4-D · M5 shift + M1 retest rejection"}];
 const MANAGEMENTS=[{value:"ladder",label:"Equal TP allocation · original SL",description:"Equal risk split across all targets; remaining size retains original SL."},{value:"fixed2",label:"Entire position at 2R",description:"Entire position exits at TP2; TP1 is tracked but is not a partial exit."},{value:"fixed3",label:"Entire position at 3R",description:"Entire position exits at TP3; earlier target touches do not take profit."},{value:"fixed4",label:"Entire position at 4R",description:"Entire position exits at TP4; earlier target touches do not take profit."},{value:"be1",label:"Partial exits + break-even after TP1",description:"Equal risk allocation; remaining size moves to entry after the TP1 candle closes."}];
 const modelLabel=(key?:string)=>MODELS.find(x=>x.value===key)?.label||key||"—";
 const managementLabel=(key?:string)=>MANAGEMENTS.find(x=>x.value===key)?.label||key||"—";
 const money=(n:number)=>n.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:2});
 const time=(x:number|null|undefined)=>x!=null?new Date(x*1000).toLocaleString():"—";
-const outcome=(s:Signal)=>signalStatus(s)+(s.hits.length?" · TP1"+(s.hits.length>1?"–TP"+s.hits.length:"")+" reached":"");
+const highestTP=(s:Signal)=>s.hits.reduce((n,h)=>Math.max(n,h.tp),0);
+const outcome=(s:Signal)=>signalStatus(s)+(highestTP(s)?" · TP1"+(highestTP(s)>1?"–TP"+highestTP(s):"")+" reached":"");
+const achieved=(s:Signal)=>highestTP(s)?`TP${highestTP(s)} · 1:${highestTP(s)}`:s.filled_at!==null?"No TP":"Not filled";
+const signedR=(n:number|null)=>n==null?"—":(n>0?"+":"")+Number(n.toFixed(3))+"R";
 class PositionOverlay implements ISeriesPrimitive<Time>{
   constructor(private series:ISeriesApi<"Candlestick">,private chart:ReturnType<typeof createChart>,private signal:Signal){}
   private view:IPrimitivePaneView={renderer:()=>({draw:(target:Parameters<IPrimitivePaneRenderer["draw"]>[0])=>{
@@ -73,16 +76,21 @@ export function ReplayChart({candles,signal,fitLevels=true}:{candles:Candle[];si
   return <div className="replay-chart" ref={host}/>;
 }
 export function BacktestPanel({api,market,code,setCode}:{api:string;market:string;code:string;setCode:(v:string)=>void}){
-  const [days,setDays]=useState(7),[result,setResult]=useState<Result>({status:"idle"}),[running,setRunning]=useState(false),[selected,setSelected]=useState<string|null>(null),[refresh,setRefresh]=useState(0);
+  const [days,setDays]=useState(30),[result,setResult]=useState<Result>({status:"idle"}),[running,setRunning]=useState(false),[selected,setSelected]=useState<string|null>(null),[refresh,setRefresh]=useState(0);
   const [balance,setBalance]=useState("200"),[risk,setRisk]=useState("5"),[auditScope,setAuditScope]=useState<"all"|"market">("all");
-  const [model,setModel]=useState("liquidity-v42"),[management,setManagement]=useState("ladder"),[windowIndex,setWindowIndex]=useState(0);
-  const url=api+"/api/backtest?symbol="+encodeURIComponent(market)+"&days="+days+"&model="+model+"&management="+management+"&offset="+(windowIndex*days);
+  const [model,setModel]=useState("liquidity-v42"),[management,setManagement]=useState("ladder"),[windowIndex,setWindowIndex]=useState(0),[showUnfilled,setShowUnfilled]=useState(false);
+  const chartRef=useRef<HTMLDivElement>(null);
+  const url=api+"/api/backtest?symbol="+encodeURIComponent(market)+"&days="+days+"&model="+model+"&management="+management+"&offset="+((days===7||days===30)?windowIndex*days:0);
   useEffect(()=>{
     setSelected(null);setResult({status:"idle"});
     const c=new AbortController();let timer:ReturnType<typeof setTimeout>;
     async function poll(){
-      try{const r=await fetch(url,{signal:c.signal,cache:"no-store"});if(!r.ok)throw new Error("Replay request failed");const value:Result=await r.json();if(c.signal.aborted)return;setResult(value);if(value.status==="running")timer=setTimeout(poll,2000);}
-      catch(e){if(!c.signal.aborted)setResult({status:"error",message:String(e)});}
+      try{
+        const r=await fetch(url,{signal:c.signal,cache:"no-store"});
+        if(!r.ok)throw new Error("Could not load the backtest. Try again.");
+        const value:Result=await r.json();if(c.signal.aborted)return;setResult(value);
+        if(value.status==="running")timer=setTimeout(poll,2500);
+      }catch(e){if(!c.signal.aborted)setResult({status:"error",message:String(e)});}
     }
     void poll();return()=>{c.abort();clearTimeout(timer);};
   },[url,refresh]);
@@ -90,35 +98,67 @@ export function BacktestPanel({api,market,code,setCode}:{api:string;market:strin
     setRunning(true);setResult({status:"running",message:"Starting replay…"});
     try{
       const r=await fetch(url,{method:"POST",headers:{"X-Analysis-Code":code}}),value=await r.json();
-      if(!r.ok)throw new Error(value.detail||"Replay failed");setResult(value);if(value.status==="running"||value.status==="complete")setRefresh(x=>x+1);
+      if(!r.ok)throw new Error(value.detail||"Replay failed");
+      setResult(value);if(value.status==="running"||value.status==="complete")setRefresh(x=>x+1);
     }catch(e){setResult({status:"error",message:e instanceof Error?e.message:String(e)});}
     finally{setRunning(false);}
   }
-  const trades=result.trades||[],summary=result.summary;
-  const chosen=trades.find(s=>s.id===selected)||trades.find(t=>t.filled_at!==null)||trades[0];
+  const complete=result.status==="complete"&&Boolean(result.summary);
+  const trades=useMemo(()=>complete?result.trades||[]:[],[complete,result.trades]),summary=complete?result.summary:undefined;
+  const filled=useMemo(()=>trades.filter(t=>t.filled_at!==null),[trades]);
+  const displayed=showUnfilled?trades:filled;
+  const chosen=displayed.find(s=>s.id===selected)||filled[0]||displayed[0];
+  const chartCandles=useMemo(()=>{
+    if(!chosen||!result.candles?.length)return [];
+    const sec=chosen.execution_seconds||900;
+    // Only paint the chosen position and its context, not all 90 days at once.
+    const first=Math.min(chosen.ready_at-30*sec,(chosen.plan.confirmation?.sweep_at??chosen.ready_at)-10*sec);
+    const last=(chosen.closed_at||chosen.last_checked)+30*sec;
+    return result.candles.filter(c=>c.time>=first&&c.time<=last);
+  },[chosen,result.candles]);
   const audited=audit.windows.find(w=>w.days===days);
   const auditRows=audited?(auditScope==="market"?audited.per_market.filter(r=>r.symbol===market):audited.summary):[];
-  const valid=balance.trim()!==""&&Number(balance)>0&&Number.isFinite(Number(balance))&&risk.trim()!==""&&Number(risk)>=0&&Number(risk)<=100;
-  const simulation=valid?simulate(trades,Number(balance),Number(risk)):null;
+  const valid=balance.trim()!==""&&Number(balance)>0&&Number.isFinite(Number(balance))&&risk.trim()!==""&&Number.isFinite(Number(risk))&&Number(risk)>=0&&Number(risk)<=100;
+  const simulation=useMemo(()=>valid&&complete?accountLedger(trades,Number(balance),Number(risk)):null,[valid,complete,trades,balance,risk]);
+  const initialRisk=valid?Number(balance)*Number(risk)/100:null;
+  const locked=running||result.status==="running";
+  function selectTrade(id:string){setSelected(id);requestAnimationFrame(()=>chartRef.current?.scrollIntoView({behavior:"smooth",block:"start"}));}
   return <div className="detail-content backtest-panel">
-    <div className="backtest-controls"><div><h3>APA historical replay · {market}</h3><small className="muted">Compare V4.2 against previous models and exit policies.</small></div><label>Strategy<select disabled={running} value={model} onChange={e=>setModel(e.target.value)}>{MODELS.map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></label><label>Exit management<select disabled={running} value={management} onChange={e=>setManagement(e.target.value)}>{MANAGEMENTS.map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></label><label>Period<select disabled={running} value={days} onChange={e=>setDays(Number(e.target.value))}><option value={7}>7 days</option><option value={30}>30 days</option></select></label><label>Window<select disabled={running} value={windowIndex} onChange={e=>setWindowIndex(Number(e.target.value))}><option value={0}>Most recent</option><option value={1}>Preceding period</option><option value={2}>Third (older) period</option></select></label><label>Private analysis code<input type="password" value={code} onChange={e=>setCode(e.target.value)} placeholder="Access code"/></label><button className="refresh" disabled={running||result.status==="running"} onClick={()=>void run()}>{result.status==="running"?"Replaying…":"Run backtest"}</button></div>
-    <div className="research-notice"><b>{model==="liquidity-v42-a"?"V4.2-A expanded M5 pool checklist":model==="liquidity-v42"?"V4.2 internal liquidity checklist":model==="liquidity-v41"?"V4.1 selective liquidity checklist":model.startsWith("liquidity-v4")?"V4 liquidity-first checklist":model==="price-action-v3"?"V3 confirmation checklist":model==="apa-structure-v2"?"V2 confirmation checklist":"V1 baseline"}</b><small>{model==="liquidity-v42-a"?"Expanded variant: also accepts M5 local sweep pools. Same confirmation and retest lifecycle; audit-only because performance was weaker.":model==="liquidity-v42"?"Intact H4 protected direction · D1/H1 context · significant M30/M15 internal or strong higher-frame sweep · closed M5 shift within 2 hours · first retest within 1 hour · 2R minimum to strong H1/H4/D1 target. Expanded paper hypothesis, not validated.":model==="liquidity-v41"?"H4 direction, D1 context, H1 agreement on counter-D1 setups · strong confirmed sweep pool · M5 reclaim and closed shift · first retest within six M5 candles · nearest strong H1/H4/D1 target in direction, minimum 2R. Independent paper hypothesis.":model.startsWith("liquidity-v4")?"Confirmed D1/H4/H1/M30 liquidity pool → first breach and M5 reclaim → closed M5 internal shift. "+modelLabel(model)+". Sweep extreme stop, at least 2R to opposing liquidity. M1 variant uses closed M1 retest rejection. Experimental paper rules.":model==="price-action-v3"?"Protected H4 swing · Daily context · H1/M30 break retest OR liquidity sweep and M15 internal break · closed M15 confirmation · breakout retest enters next open; sweep confirmation waits up to 2h for retest · stop beyond sweep extreme · at least 2R before opposing structure. Independent, unvalidated research rules.":model==="apa-structure-v2"?"D1 + H4 + H1 alignment · closed M30 reaction at specific APA anchor · closed M15 displacement · retest of broken level · stop beyond reaction extreme · at least 2R structural target. Public-methodology interpretation; not verified LowKeyFX rules.":"Original body-zone retest and structural stop; comparison benchmark, not a validated trading system."}</small><small>{MANAGEMENTS.find(x=>x.value===management)?.description}</small></div>
-    {audited&&<details className="research-notice" open><summary><b>Historical audit · {audited.markets.length} markets · {audited.days} days</b></summary>
+    <div className="backtest-title"><h3>Account backtest · {market}</h3><small className="muted">Historical paper simulation using the selected deterministic strategy. No OpenAI requests are used.</small></div>
+    <div className="backtest-calculator simple-calculator">
+      <div className="calc-setup"><h3>Account settings</h3><div className="calc-inputs">
+        <label>Starting balance (USD)<input type="number" min="1" step="any" value={balance} onChange={e=>setBalance(e.target.value)}/></label>
+        <label>Risk per trade (%)<input type="number" min="0" max="100" step=".5" value={risk} onChange={e=>setRisk(e.target.value)}/></label>
+        <label>First trade risk <output>{initialRisk===null?"—":money(initialRisk)}</output></label>
+      </div><div className="period-control"><small>History period</small><div className="plan-switch">{[7,30,60,90].map(d=><button type="button" key={d} className={d===days?"selected":""} disabled={locked} onClick={()=>{setDays(d);setWindowIndex(0)}}> {d} days</button>)}</div></div>
+      <label className="strategy-field">Backtest strategy<select disabled={locked} value={model} onChange={e=>setModel(e.target.value)}>{MODELS.map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></label>
+      <div className="run-backtest-row"><label>Private analysis code<input type="password" autoComplete="off" value={code} onChange={e=>setCode(e.target.value)} placeholder="Access code"/></label><button className="refresh run-backtest" disabled={locked||!valid} onClick={()=>void run()}>{locked?"Backtesting…":"Run backtest"}</button></div>
+      {!valid&&<small className="red">Enter a positive balance and a risk percentage from 0 to 100.</small>}
+      <details className="backtest-advanced"><summary>Exit policy &amp; historical window</summary><div className="backtest-controls">
+        <label>Exit management<select disabled={locked} value={management} onChange={e=>setManagement(e.target.value)}>{MANAGEMENTS.map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select></label>
+        {(days===7||days===30)&&<label>Window<select disabled={locked} value={windowIndex} onChange={e=>setWindowIndex(Number(e.target.value))}><option value={0}>Most recent</option><option value={1}>Preceding period</option><option value={2}>Third (older) period</option></select></label>}
+      </div><small className="muted">{MANAGEMENTS.find(x=>x.value===management)?.description}</small></details>
+      </div>
+      <div className="calc-result backtest-balance"><small>Simulated ending balance</small><strong>{simulation?money(simulation.equity):"—"}</strong><div className="calc-pnl"><small>Net profit / loss</small><b className={simulation&&simulation.profit>0?"green":simulation&&simulation.profit<0?"red":"muted"}>{simulation?(simulation.profit>0?"+":"")+money(simulation.profit):"—"}</b></div><small>Account return · {simulation?(simulation.profit/Number(balance)*100).toFixed(2)+"%":"—"}</small><small>Closed-trade drawdown · {simulation?simulation.maxDrawdown.toFixed(2)+"%":"—"}</small><small>{complete?simulation?.closed+" closed trades":"Run a backtest to calculate results."}</small></div>
+    </div>
+    {result.message&&<div className={result.status==="error"?"backtest-message red":"backtest-message muted"} role="status">{result.message}{locked&&result.progress!=null&&<progress aria-label="Backtest progress" value={result.progress} max={100}/>}</div>}
+    {summary&&<>
+      <div className="backtest-result-header"><h3>{days}-day results · {market}</h3><small className="muted">{time(result.start)} – {time(result.end)} · {modelLabel(result.method)} · {managementLabel(result.management)} · closed {result.execution_frame||"M15"} candles</small></div>
+      {result.coverage&&Object.keys(result.coverage.missing_by_frame).length>0&&<div className="research-notice"><b>Historical data coverage · {((result.coverage.available_execution_bars/result.coverage.expected_execution_bars)*100).toFixed(2)}% of execution candles available</b><small>Remaining provider gaps: {Object.entries(result.coverage.missing_by_frame).map(([f,n])=>f+": "+n).join(" · ")} (includes warm-up). {result.coverage.skipped_evaluation_bars} evaluation candles skipped until fresh contiguous history returned; {result.coverage.unresolved} setup outcomes unresolved. No missing prices or outcomes invented.</small></div>}
+      <div className="backtest-stats">{[["Trades entered",summary.filled],["Wins",summary.wins],["Losses",summary.losses],["Win rate",summary.win_rate==null?"—":summary.win_rate+"%"],["Break even",summary.breakeven],["Open / pending",summary.open],["Unresolved",result.coverage?.unresolved??trades.filter(t=>t.state==="unresolved").length],["TP1 reached",summary.tp1_touched??"—"],["TP2 reached",summary.tp2_touched??"—"],["TP3 reached",summary.tp3_touched??"—"],["Total realized R",signedR(summary.total_r)]].map(([label,value])=><div key={label}><small>{label}</small><strong className={label==="Wins"?"green":label==="Losses"?"red":""}>{value}</strong></div>)}</div>
+      {chosen&&chartCandles.length>0&&<div ref={chartRef} className="backtest-trade-chart"><div className="replay-title"><h3>{chosen.side.toUpperCase()} · {outcome(chosen)}</h3><span>{time(chosen.filled_at??chosen.ready_at)} · {signedR(chosen.net_r)}</span></div><ReplayChart candles={chartCandles} signal={chosen}/><div className="selected-trade-levels"><span>Entry <b>{priceText(chosen.plan.entry)}</b></span><span>SL <b className="red">{priceText(chosen.plan.stop_loss)}</b></span><span>Highest target <b className="green">{achieved(chosen)}</b></span><span>Realized <b className={chosen.net_r!=null&&chosen.net_r<0?"red":"green"}>{signedR(chosen.net_r)}</b></span><span>P/L <b>{simulation?.rows[chosen.id]?money(simulation.rows[chosen.id].pnl):"—"}</b></span></div></div>}
+      <div className="backtest-trade-heading"><h3>Trade history · {displayed.length}</h3><label><input type="checkbox" checked={showUnfilled} onChange={e=>setShowUnfilled(e.target.checked)}/> Include unfilled setups</label></div>
+      {displayed.length?<div className="table-wrap"><table className="backtest-trade-table"><thead><tr><th>Entry time</th><th>Side</th><th>Entry</th><th>SL</th><th>Result</th><th>Highest TP</th><th>Realized R</th><th>Risk (USD)</th><th>P/L (USD)</th><th>Balance</th><th>Chart</th></tr></thead><tbody>{[...displayed].reverse().map(t=>{const row=simulation?.rows[t.id];return <tr key={t.id} className={chosen?.id===t.id?"selected-trade":""}><td>{time(t.filled_at??t.ready_at)}</td><td className={t.side==="buy"?"green":"red"}>{t.side.toUpperCase()}</td><td>{priceText(t.plan.entry)}</td><td>{priceText(t.plan.stop_loss)}</td><td className={t.state==="win"?"green":t.state==="loss"?"red":"muted"}>{signalStatus(t)}</td><td className={highestTP(t)?"green":"muted"}>{achieved(t)}</td><td className={t.net_r!=null&&t.net_r>0?"green":t.net_r!=null&&t.net_r<0?"red":"muted"}>{signedR(t.net_r)}</td><td>{row?money(row.risk):"—"}</td><td className={row&&row.pnl>0?"green":row&&row.pnl<0?"red":"muted"}>{row?(row.pnl>0?"+":"")+money(row.pnl):"—"}</td><td>{row?money(row.after):"—"}</td><td><button className="refresh" onClick={()=>selectTrade(t.id)}>View chart</button></td></tr>})}</tbody></table></div>:<p className="muted">{trades.length?"No setups filled in this period. Enable unfilled setups to inspect the watches.":"No qualifying setups in this period. No performance estimate available."}</p>}
+      <small className="muted">Highest TP shows the furthest target touched (1:2, 1:3, etc.); realized R includes partial exits and any remaining stop. Risk compounds on closed trades. Unfilled and open trades are excluded from realized P/L and win rate. Before spread, fees, slippage, margin and lot-size constraints. Historical deterministic simulation, not an AI V1/V2 performance claim.</small>
+    </>}
+    <details className="backtest-advanced research-notice"><summary>Optional research audits &amp; model comparisons</summary>
+    {audited&&<details className="research-notice"><summary><b>Historical audit · {audited.markets.length} markets · {audited.days} days</b></summary>
       <small>{time(audited.start)} – {time(audited.end)} · fixed historical snapshot, separate from the selected replay.</small><div className="plan-switch"><button className={auditScope==="all"?"selected":""} onClick={()=>setAuditScope("all")}>All {audited.markets.length} markets</button><button className={auditScope==="market"?"selected":""} onClick={()=>setAuditScope("market")}>{market}</button></div>
       <div className="table-wrap"><table><thead><tr><th>Strategy</th><th>Exit policy</th><th>Closed</th><th>Wins</th><th>Win rate</th><th>Net R</th></tr></thead><tbody>{auditRows.map(r=><tr key={r.model+":"+r.management}><td>{modelLabel(r.model)}</td><td>{managementLabel(r.management)}</td><td>{r.closed}</td><td>{r.wins}</td><td>{r.win_rate==null?"—":r.win_rate+"%"}</td><td className={r.total_r>0?"green":r.total_r<0?"red":"muted"}>{r.total_r.toFixed(2)}R</td></tr>)}</tbody></table></div>
       <small>{audit.note} One hypothetical setup per market; this is not an account-equity curve. No orders placed.</small>
     </details>}
     <details className="research-notice"><summary><b>Separate earlier week · V4.1 vs V4.2</b></summary><small>{time(audit.earlier_week.start)} – {time(audit.earlier_week.end)} · non-overlapping with main 30-day sample · 13 markets</small><div className="table-wrap"><table><thead><tr><th>Strategy</th><th>Exit policy</th><th>Closed</th><th>Wins</th><th>Win rate</th><th>Net R</th></tr></thead><tbody>{(auditScope==="market"?audit.earlier_week.per_market.filter(r=>r.symbol===market):audit.earlier_week.summary).map(r=><tr key={r.model+":"+r.management}><td>{modelLabel(r.model)}</td><td>{managementLabel(r.management)}</td><td>{r.closed}</td><td>{r.wins}</td><td>{r.win_rate==null?"—":r.win_rate+"%"}</td><td className={r.total_r>0?"green":r.total_r<0?"red":"muted"}>{r.total_r.toFixed(2)}R</td></tr>)}</tbody></table></div><small>Separate unseen week at the time the V4.2 rules were selected; very small sample, before trading costs.</small></details>
-    {result.message&&<p className={result.status==="error"?"red":"muted"} role="status">{result.message}</p>}
     {!!result.comparison?.length&&<div className="table-wrap research-comparison"><h3>Same-window comparisons</h3><table><thead><tr><th>Model</th><th>Exit policy</th><th>Closed</th><th>Win rate</th><th>Net R</th><th>R / trade</th><th>Drawdown R</th></tr></thead><tbody>{result.comparison.map(c=><tr key={c.model+":"+c.management}><td>{modelLabel(c.model)}</td><td>{managementLabel(c.management)}</td><td>{c.closed}</td><td>{c.win_rate==null?"—":c.win_rate+"%"}</td><td className={c.total_r>0?"green":c.total_r<0?"red":"muted"}>{c.total_r}R</td><td>{c.expectancy_r??"—"}</td><td>{c.max_drawdown_r??"—"}</td></tr>)}</tbody></table><small className="muted">Run another policy on this market and window to add its results. No automatic promotion based on these comparisons.</small></div>}
-    {summary&&result.status==="complete"&&<>
-      <small className="muted">{time(result.start)} – {time(result.end)} · {modelLabel(result.method)} · {managementLabel(result.management)} · closed {result.execution_frame||"M15"} candles</small>
-      <div className="backtest-stats">{[["Signals",summary.signals],["Filled",summary.filled],["Wins",summary.wins],["Losses",summary.losses],["Break even",summary.breakeven],["Win rate",summary.win_rate==null?"—":summary.win_rate+"%"],["Open / pending",summary.open],["TP1 touched",summary.tp1_touched??"—"],["TP2 touched",summary.tp2_touched??"—"],["TP3 touched",summary.tp3_touched??"—"],["Total realized R",summary.total_r+"R"],["R per trade",summary.expectancy_r??"—"],["Drawdown (R)",summary.max_drawdown_r??"—"]].map(([label,value])=><div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
-      <div className="backtest-calculator"><div><h3>Hypothetical account calculator</h3><div className="calc-inputs"><label>Starting balance (USD)<input type="number" min="1" value={balance} onChange={e=>setBalance(e.target.value)}/></label><label>Risk per setup (%)<input type="number" min="0" max="100" step=".5" value={risk} onChange={e=>setRisk(e.target.value)}/></label></div></div>
-      <div className="calc-result"><small>Ending balance</small><strong>{simulation?money(simulation.equity):"—"}</strong><small>Net P/L · {simulation?money(simulation.profit):"—"}</small><small>Closed-trade drawdown · {simulation?simulation.maxDrawdown.toFixed(2)+"%":"—"}</small></div></div>
-      <small className="muted">{MANAGEMENTS.find(x=>x.value===result.management)?.description||"Equal risk allocation across all targets."} Risk compounds on closed setups; one open setup per market. Stops take priority in an ambiguous candle, and no target credit on the entry candle. Actual next-open fills recalculate R before the candle is evaluated. No spreads, fees, slippage, minimum lot sizes, margin or open P/L modeled. Unfilled and unresolved outcomes excluded from win rate. Historical simulation, not an expected return.</small>
-      {chosen&&result.candles&&<><div className="replay-title"><h3>{chosen.side.toUpperCase()} · {outcome(chosen)}</h3><span>{time(chosen.filled_at??chosen.ready_at)} · {chosen.net_r===null?"Unclosed":chosen.net_r+"R"}</span></div><ReplayChart candles={result.candles} signal={chosen}/></>}
-      {trades.length?<div className="table-wrap"><table><thead><tr><th>Confirmed</th><th>Side</th><th>Entry</th><th>SL</th><th>Outcome</th><th>Realized R</th><th>Chart</th></tr></thead><tbody>{[...trades].reverse().map(t=><tr key={t.id}><td>{time(t.ready_at)}</td><td className={t.side==="buy"?"green":"red"}>{t.side.toUpperCase()}</td><td>{priceText(t.plan.entry)}</td><td>{priceText(t.plan.stop_loss)}</td><td className={t.state==="win"?"green":t.state==="loss"?"red":"muted"}>{outcome(t)}</td><td>{t.net_r??"—"}</td><td><button className="refresh" onClick={()=>setSelected(t.id)}>View</button></td></tr>)}</tbody></table></div>:<p className="muted">No qualifying confirmed setups in this period. No performance estimate available.</p>}
-    </>}
+    </details>
   </div>;
 }

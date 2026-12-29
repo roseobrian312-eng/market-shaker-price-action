@@ -18,14 +18,20 @@ export function botPayload(market:string,plan:PricePlan,signal:Signal|null){
   const {text,values}=signalMessage(market,plan,signal);
   return JSON.stringify({text,reply_markup:{inline_keyboard:values.map(([label,value])=>[{text:"Copy "+label+" · "+value,copy_text:{text:value}}])}},null,2);
 }
-export function simulate(trades:Signal[], balance:number,riskPercent:number){
+export function accountLedger(trades:Signal[], balance:number,riskPercent:number){
   let equity=balance,peak=balance,maxDrawdown=0;
-  const closed=trades.filter(t=>t.net_r!==null).sort((a,b)=>(a.closed_at||0)-(b.closed_at||0));
+  const rows:Record<string,{before:number;risk:number;pnl:number;after:number}>={};
+  const closed=trades.filter(t=>t.net_r!==null&&Number.isFinite(t.net_r)).sort((a,b)=>(a.closed_at||0)-(b.closed_at||0));
   for(const t of closed){
-    const risk=equity*riskPercent/100;
-    equity+=risk*(t.net_r||0);
+    const before=equity,risk=before*riskPercent/100;
+    equity=Math.max(0,before+risk*(t.net_r||0));
+    rows[t.id]={before,risk,pnl:equity-before,after:equity};
     peak=Math.max(peak,equity);
     maxDrawdown=Math.max(maxDrawdown,peak>0?(peak-equity)/peak*100:0);
   }
-  return {equity,profit:equity-balance,maxDrawdown,closed:closed.length};
+  return {equity,profit:equity-balance,maxDrawdown,closed:closed.length,rows};
+}
+export function simulate(trades:Signal[], balance:number,riskPercent:number){
+  const {equity,profit,maxDrawdown,closed}=accountLedger(trades,balance,riskPercent);
+  return {equity,profit,maxDrawdown,closed};
 }
