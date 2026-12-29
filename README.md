@@ -261,3 +261,10 @@ exploratory and do not establish a profitable edge. Both models use paper
 entries only. Past entries shows up to eight most recent filled audit
 samples per market (bounded for download size; total shown), selected by time
 rather than results. Backtest supports the complete replay.
+
+
+### AI chart analyst (independent, experimental)
+
+The default AI chart analyst mode is separate from V1–V4.2. The backend creates six unannotated PNG candlestick charts (D1/H4/H1/M30/M15/M5) from complete Deriv data and sends those images plus numbered exact completed OHLC rows to the configured OpenAI vision-capable model. It chooses a direction or WAIT, structural liquidity, M5 confirmation, invalidation and target from any actual candle references rather than selecting from the legacy zone catalog. The backend verifies anchor types, timeframes, numerical ordering, available reward room, and live closed-M5 sweep/reclaim and confirmation. A conditional plan can be drawn before an entry exists; an amber arrow means observed M5 confirmation. A green/red paper-entry arrow is shown only on a subsequent M5 retest after analysis publication, with ambiguous same-bar target touches rejected. No execution or broker fills. This independent approach is not the verified LowKeyFX method and has no backtested win rate yet.
+
+The existing persisted shared AI daily cap and private manual access code are retained. Automatic analysis now refreshes the independent AI analyst, round-robin (up to the existing quota, reserving two for manual requests). It is not an API call on every candle; price tracking between reviews is continuous, and reviews expire after six hours. Prior rule-engine backtests and modes remain separate.

@@ -3,6 +3,7 @@ import base64
 import hmac
 import json
 import time
+import uuid
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +13,7 @@ from app.structure import analyse_structure
 from app.journal import Journal
 from app.monitor import Monitor
 from app.ai import AIReviewer, market_context
+from app.vision import AIChartAnalyst
 from app.price_map import current_map, empty_catalog
 from app.signals import visible_signal, signal_watch, VERSION
 from app.backtest import Backtests, MODELS, MANAGEMENTS
@@ -23,10 +25,11 @@ async def lifespan(app):
     reviewer=AIReviewer(journal)
     app.state.monitor=monitor
     app.state.reviewer=reviewer
+    app.state.vision=AIChartAnalyst(reviewer)
     app.state.backtests=Backtests()
     if settings.monitor_enabled:
         monitor.start()
-    auto=asyncio.create_task(reviewer.auto_loop(monitor))
+    auto=asyncio.create_task(app.state.vision.auto_loop(monitor))
     try:
         yield
     finally:
@@ -52,7 +55,7 @@ async def health(request:Request):
             "v42_ready_markets":sum(a.get("research_v42",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v41_ready_markets":sum(a.get("research_v41",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v4_ready_markets":sum(a.get("research_v4",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
-            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
 
 def workspace_map(monitor, reviewer, symbol, now):
     analysis=monitor.analysis.get(symbol,{})
@@ -93,10 +96,11 @@ async def markets(request:Request):
         a=m.analysis.get(s,{})
         quote=m.quote(s)
         chart_map,_=workspace_map(m,reviewer,s,now)
+        vision=request.app.state.vision.view(m,s,now)
         rows.append({"key":s,"symbol":v,"name":MARKET_META.get(s,{}).get("name",market_label(s)),
                      "speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),
                      "pip":MARKET_META.get(s,{}).get("pip"),"quote":quote,"status":a.get("status","loading"),
-                     "direction":a.get("direction"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
+                     "direction":a.get("direction"),"vision_watch":vision.get("stage"),"vision_side":vision.get("side"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
                      "research_watch":v2_market_watch(a,quote,visible_signal(m.refined_signals.latest(s),now)),
                      "advanced_watch":v2_market_watch(a,quote,visible_signal(m.advanced_signals.latest(s),now),"research_v3"),
                      "internal_watch":v2_market_watch(a,quote,visible_signal(m.internal_signals.latest(s),now),"research_v42"),
@@ -114,7 +118,7 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     analytic={k:v for k,v in a.items() if k!="price_catalog"}
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
         "analysis":analytic,"internal_signal":visible_signal(m.internal_signals.latest(symbol),int(time.time())),"internal_history":m.internal_signals.for_symbol(symbol),"selective_signal":visible_signal(m.selective_signals.latest(symbol),int(time.time())),"selective_history":m.selective_signals.for_symbol(symbol),"liquidity_signal":visible_signal(m.liquidity_signals.latest(symbol),int(time.time())),"advanced_signal":visible_signal(m.advanced_signals.latest(symbol),int(time.time())),"research_signal":visible_signal(m.refined_signals.latest(symbol),int(time.time())),"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) or timeframe in a.get("execution_issues",{}) else None,
-        "price_increment":MARKET_META.get(symbol,{}).get("pip"),"ai_auto_enabled":settings.ai_auto_enabled,
+        "price_increment":MARKET_META.get(symbol,{}).get("pip"),"vision":request.app.state.vision.view(m,symbol,int(time.time())),"ai_requests_today":request.app.state.reviewer.count(),"ai_daily_limit":settings.ai_daily_limit,"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
 @app.post("/api/backtest")
@@ -188,3 +192,19 @@ async def review(request:Request,x_analysis_code:str=Header(default="")):
         raise HTTPException(503,str(exc)) from exc
 
 
+
+
+@app.post("/api/ai/chart")
+async def chart_analysis(request:Request,symbol:str="V25",x_analysis_code:str=Header(default="")):
+    select(symbol)
+    if not settings.analysis_access_code or not hmac.compare_digest(x_analysis_code.encode(),settings.analysis_access_code.encode()):
+        raise HTTPException(403,"Valid private analysis access code required.")
+    analyst=request.app.state.vision
+    monitor=request.app.state.monitor
+    if analyst.reviewer.lock.locked():
+        raise HTTPException(409,"AI is analyzing a chart now; wait a moment and try again.")
+    try:
+        await analyst.analyze(monitor,symbol,"vision-manual:"+uuid.uuid4().hex)
+        return analyst.view(monitor,symbol,int(time.time()))
+    except ValueError as exc:
+        raise HTTPException(503,str(exc)) from exc

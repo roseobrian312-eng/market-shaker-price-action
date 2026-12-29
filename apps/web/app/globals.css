@@ -69,3 +69,8 @@
 .setup-progress span.done{border-color:#30705a;background:#19382f;color:#66cda8}
 .setup-progress span.current{border-color:#edb865;color:#edb865;background:#493a24;font-weight:600}
 .setup-progress span.blocked{border-color:#d47880;color:#ec9ba3;background:#43252d}
+
+.vision-thesis .vision-code{display:grid;gap:5px;font-size:12px;color:#a0aebd;margin-top:10px}
+.vision-thesis .vision-code input{width:100%;min-width:0;padding:8px;border:1px solid #30414b;background:#101820;border-radius:6px;color:inherit}
+.vision-thesis .setup-progress{grid-template-columns:repeat(4,minmax(0,1fr))}
+.vision-thesis .map-analyze{width:100%;margin-top:4px}
