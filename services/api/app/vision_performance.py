@@ -13,14 +13,14 @@ def recorded_r(d,policy="ladder",candles=None):
     if policy=="ladder":
         if state=="entered":return None,None,"open"
         result=(k*(k+1)/2-(n-k if state=="stopped" else 0))/n
-        return result,last+300,"closed"
+        return result,d.get("exit_observed_at") or last+300,"closed"
     target=int(policy[-1])
     if target>n:return None,None,"excluded"
     if k<target:
-        return (-1,last+300,"closed") if state=="stopped" else (None,None,"open")
+        return (-1,d.get("exit_observed_at") or last+300,"closed") if state=="stopped" else (None,None,"open")
     hits=d.get("hit_times",[])
-    known=next((h["at"] for h in hits if h["tp"]==target),None)
-    if known is not None:return float(target),known+300,"closed"
+    known=next((h for h in hits if h["tp"]==target),None)
+    if known is not None:return float(target),known.get("observed_at") or known["at"]+300,"closed"
     # Old V2 records contain target counts but not hit times. Locate the target
     # from its original archived candles, requiring continuous history.
     if not candles:return None,None,"unresolved"

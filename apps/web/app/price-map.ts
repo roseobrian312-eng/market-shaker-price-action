@@ -1,6 +1,6 @@
 import type { ISeriesApi, ISeriesPrimitive, IPrimitivePaneView, IPrimitivePaneRenderer, SeriesAttachedParameter, Time } from "lightweight-charts";
 
-export type PricePlan = {side:"buy"|"sell";model:string;source_frame:string;entry:number;stop_loss:number;invalidation:number;targets:{price:number;frame:string;at:number;r?:number}[];rr:number;objective?:{price:number;frame:string;max_r:number;capped:boolean};status:"watch"|"reaction"|"trigger_observed";trigger_at:number|null;reaction_at:number|null;watch_anchor_at?:number;entry_mode?:"retest"|"next_open";entry_frame?:"M15"|"M5"|"M1";confirmation?:{setup_type?:string;swept_level?:number|null;anchor_level?:number;protected_h4?:number|null;sweep_at?:number;m5_shift_at?:number;m5_shift_level?:number;fvg?:{lower:number;upper:number}}};
+export type PricePlan = {side:"buy"|"sell";model:string;source_frame:string;entry:number;stop_loss:number;invalidation:number;targets:{price:number;frame:string;at:number;r?:number}[];rr:number;objective?:{price:number;frame:string;max_r:number;capped:boolean};status:"watch"|"reaction"|"trigger_observed";trigger_at:number|null;reaction_at:number|null;watch_anchor_at?:number;position_from?:number;entry_mode?:"retest"|"next_open";entry_frame?:"M15"|"M5"|"M1";confirmation?:{setup_type?:string;swept_level?:number|null;anchor_level?:number;protected_h4?:number|null;sweep_at?:number;m5_shift_at?:number;m5_shift_level?:number;fvg?:{lower:number;upper:number}}};
 export const modelName=(kind?:string)=>({external_retest:"External break retest",external_retest_level:"External break level",liquidity_reclaim:"Liquidity sweep / reclaim",liquidity_level:"Unswept liquidity",target_liquidity:"Directional target liquidity",sweep_watch:"Strong sweep watch",protected_swing:"Protected external swing",external_range:"External range",invalidation_point:"Invalidation point",new_invalidation:"New invalidation",hidden_invalidation:"Hidden invalidation",break_retest:"Break & retest",structure_retest:"Structure retest",reaction:"Structure retest",retest:"Break & retest"} as Record<string,string>)[kind||""]||"Structure watch";
 export type Zone = {id:string;side:"buy"|"sell";frame:string;lower:number;upper:number;level:number;at:number;basis_time?:number;sweep_at?:number;touches:number;strength?:string;sweep_class?:"internal"|"external";confirm_level?:number|null;shift_at?:number;kind?:string;plan?:PricePlan|null};
 export type ChartMap = {version:number;symbol:string;as_of:number;reference:number|null;source:"ai"|"structure";review_at:number|null;focus:"buy"|"sell"|"both"|"wait";buy:Zone|null;sell:Zone|null;major:Zone[];signature:string};
@@ -8,7 +8,7 @@ export const zoneColor=(side:string)=>side==="buy"?"#35c69a":"#f07a84";
 export const zoneRange=(z:Zone,fmt:(n:number)=>string)=>z.lower===z.upper?fmt(z.lower):fmt(z.lower)+" – "+fmt(z.upper);
 
 class ZoneRenderer implements IPrimitivePaneRenderer {
-  constructor(private series:ISeriesApi<"Candlestick">,private zones:Zone[],private plan:PricePlan|null){}
+  constructor(private series:ISeriesApi<"Candlestick">,private zones:Zone[],private plan:PricePlan|null,private chart?:{timeScale:()=>{timeToCoordinate:(t:Time)=>number|null}}){}
   draw(target:Parameters<IPrimitivePaneRenderer["draw"]>[0]){
     target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
       ctx.save();
@@ -37,7 +37,10 @@ class ZoneRenderer implements IPrimitivePaneRenderer {
         const plan=this.plan;
         const entry=this.series.priceToCoordinate(plan.entry),stop=this.series.priceToCoordinate(plan.stop_loss),tp=this.series.priceToCoordinate(plan.targets.at(-1)!.price);
         if(entry!==null&&stop!==null&&tp!==null){
-          const left=mediaSize.width*.73,width=mediaSize.width*.27;
+          const from=plan.position_from!=null?this.chart?.timeScale().timeToCoordinate(plan.position_from as Time):undefined;
+          // With strict forward plans, never shade the market before publication/entry.
+          if(plan.position_from!=null&&from==null){ctx.restore();return}
+          const left=from==null?mediaSize.width*.73:Math.max(0,Math.min(mediaSize.width,from)),width=mediaSize.width-left;
           for(const [y,color] of [[tp,"rgba(53,198,154,.18)"],[stop,"rgba(240,122,132,.2)"]] as const){
             const top=Math.max(0,Math.min(entry,y)),bottom=Math.min(mediaSize.height,Math.max(entry,y));
             if(bottom>top){ctx.fillStyle=color;ctx.fillRect(left,top,width,bottom-top);}
@@ -51,14 +54,14 @@ class ZoneRenderer implements IPrimitivePaneRenderer {
 class ZonePaneView implements IPrimitivePaneView {
   constructor(private owner:ZonePrimitive){}
   zOrder(){return "normal" as const;}
-  renderer(){return new ZoneRenderer(this.owner.series,this.owner.zones,this.owner.plan);}
+  renderer(){return new ZoneRenderer(this.owner.series,this.owner.zones,this.owner.plan,this.owner.chart);}
 }
 export class ZonePrimitive implements ISeriesPrimitive<Time> {
   zones:Zone[]=[];
   plan:PricePlan|null=null;
   private update?:()=>void;
   private view=new ZonePaneView(this);
-  constructor(readonly series:ISeriesApi<"Candlestick">){}
+  constructor(readonly series:ISeriesApi<"Candlestick">,readonly chart?:{timeScale:()=>{timeToCoordinate:(t:Time)=>number|null}}){}
   attached(params:SeriesAttachedParameter<Time>){this.update=params.requestUpdate;}
   detached(){this.update=undefined;}
   paneViews(){return [this.view];}

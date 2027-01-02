@@ -83,3 +83,63 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(len(result["trades"][0]["hits"]),2)
             self.assertEqual(result["summary"]["closed"],1)
             self.assertTrue(result["rule_only"])
+
+class ForwardQuoteTests(unittest.TestCase):
+    def setUp(self):
+        from app.vision_v21 import LIVE_POLICY
+        self.d=arm21(projection(fixture(),{},102,1),"V25",6001,quote={"price":102,"time":6000},last_close=103)
+        self.bars=[candle(t,102,104,101,103) for t in range(0,6300,300)]+[candle(6300,103,108,102,107)]
+        self.ready=advance21(self.d,self.bars,6600,6605)
+        self.assertEqual(self.ready["stage"],"ready")
+        self.assertEqual(self.ready["tracking_policy"],LIVE_POLICY)
+    def test_only_fresh_live_tick_and_locked_watch(self):
+        from app.vision_v21 import enter_live_quote
+        self.assertIsNone(enter_live_quote(self.ready,107,6604,6606)["entry_at"])
+        entry=enter_live_quote(self.ready,107,6606,6607)
+        self.assertEqual(entry["entry_at"],6606)
+        self.assertEqual(entry["entry_observed_at"],6607)
+        self.assertEqual(entry["plan"]["entry"],107)
+        self.assertEqual(entry["watch_plan"], self.d["plan"])
+        self.assertEqual(entry["published_at"],6001)
+        self.assertEqual(entry["entry_source"],"live_deriv_quote")
+    def test_no_retroactive_fill_or_stale_confirmation(self):
+        from app.vision_v21 import enter_live_quote
+        self.assertEqual(enter_live_quote(self.ready,107,6650,6650)["stage"],"missed")
+        later=self.bars+[candle(6600,107,109,106,108),candle(6900,108,130,107,125)]
+        self.assertEqual(advance21(self.ready,later,7200)["stage"],"missed")
+        missed=advance21(self.d,later,7200)
+        self.assertEqual(missed["stage"],"missed")
+        self.assertIsNone(missed["confirmation_at"])
+        self.assertIsNone(missed["entry_at"])
+    def test_no_chasing(self):
+        from app.vision_v21 import enter_live_quote
+        got=enter_live_quote(self.ready,122,6606,6607)
+        self.assertEqual(got["stage"],"missed")
+        self.assertIsNone(got["entry_at"])
+    def test_first_bar_only_verified_ticks(self):
+        from app.vision_v21 import enter_live_quote,observe_first_bar_tick
+        entry=enter_live_quote(self.ready,107,6606,6607)
+        # A high visible on the whole candle is insufficient if not seen after entry.
+        after=self.bars+[candle(6600,107,127,106,108)]
+        unverified=advance21(entry,after,6900)
+        self.assertEqual(unverified["stage"],"unverified")
+        self.assertEqual(unverified["entry_at"],6606)
+        observed=observe_first_bar_tick(entry,126,6700)
+        verified=advance21(observed,after,6900)
+        self.assertEqual(verified["stage"],"entered")
+        self.assertEqual(verified["hit_count"],1)
+        self.assertEqual(verified["hit_times"][0]["observed_at"],6700)
+        self.assertEqual(recorded_r(verified,"fixed1"),(1.,6700,"closed"))
+    def test_published_record_is_immutable_and_tick_persisted(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from app.vision_v21 import Vision21Tracker
+        db=sqlite3.connect(":memory:")
+        tracker=Vision21Tracker(SimpleNamespace(db=db,reviewer=None))
+        tracker.save(self.d)
+        tracker.save(self.ready)
+        tracker.on_tick("V25",107,6606,6607)
+        got=tracker.records("V25")[0]
+        self.assertEqual(got["entry_at"],6606)
+        self.assertEqual(got["watch_plan"],self.d["plan"])
+        with self.assertRaises(ValueError):tracker.save({**got,"published_at":5999})

@@ -47,6 +47,7 @@ class Monitor:
         self.pool=HistoryPool(2)
         self.catalog_ready=asyncio.Event()
         self.last_attempt={}
+        self.vision21_tick_observer=None
 
     def start(self):
         self.tasks=[asyncio.create_task(self.scan_loop()),asyncio.create_task(self.watch_ticks())]
@@ -68,6 +69,11 @@ class Monitor:
         old=self.quotes.get(symbol)
         if not old or epoch>=old["time"]:
             self.quotes[symbol]={"price":quote,"time":epoch}
+            if self.vision21_tick_observer:
+                try:self.vision21_tick_observer(symbol,quote,epoch,int(time.time()))
+                except Exception:
+                    import logging
+                    logging.getLogger("uvicorn.error").exception("V2.1 live quote observer failed for %s",symbol)
 
     async def refresh(self,symbol,frame):
         started=int(time.time())

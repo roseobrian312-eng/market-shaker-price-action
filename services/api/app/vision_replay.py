@@ -3,7 +3,7 @@ from bisect import bisect_right
 from app.market_data import TIMEFRAMES
 from app.vision import FRAMES
 from app.vision_v2 import ACTIVE, arm, advance, apply_review, watch_needs_refresh
-from app.vision_v21 import (REPLAY, BASELINE_REPLAY, SCAN_SECONDS, market_plan,
+from app.vision_v21 import (REPLAY, BASELINE_REPLAY, SCAN_SECONDS, LIVE_SCAN_SECONDS, market_plan,
     pick_plan, arm21, seed_sweep, advance21)
 from app.vision_performance import recorded_r
 
@@ -57,7 +57,7 @@ def run_vision_replay(symbol,history,start,end,pip,model,on_progress=None):
                 active.update(stage="missed",watch_renewal=True,reason="Past watch saved; new structure required.")
             if active["stage"] in ACTIVE:continue
             save(active);previous=active;active=None
-        if now%SCAN_SECONDS:continue
+        if now%(LIVE_SCAN_SECONDS if model==REPLAY else SCAN_SECONDS):continue
         h={}
         for f in FRAMES:
             idx=bisect_right(times[f],now)
@@ -65,7 +65,7 @@ def run_vision_replay(symbol,history,start,end,pip,model,on_progress=None):
         if any(len(h[f])<50 or h[f][-1]["time"]+TIMEFRAMES[f]!=now//TIMEFRAMES[f]*TIMEFRAMES[f] for f in FRAMES):
             skipped+=1;continue
         a=market_plan(symbol,h,now,pip)
-        for candidate,_ in pick_plan(symbol,a,{},c["close"],c["close"],pip,previous,local):
+        for candidate,_ in pick_plan(symbol,a,{},c["close"],c["close"],pip,previous,local,prefer_original=model==REPLAY):
             new=seed_sweep(arm21(candidate,symbol,now+5),local,now) if model==REPLAY else arm(candidate,symbol,now+5)
             if new["event_key"] in consumed:continue
             consumed.add(new["event_key"]);active=new;break

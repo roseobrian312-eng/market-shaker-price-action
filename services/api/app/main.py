@@ -31,6 +31,7 @@ async def lifespan(app):
     app.state.vision=AIChartAnalyst(reviewer)
     app.state.vision2=ConfirmationTracker(app.state.vision,workspace_map)
     app.state.vision21=Vision21Tracker(app.state.vision)
+    monitor.vision21_tick_observer=app.state.vision21.on_tick
     app.state.backtests=Backtests()
     if settings.monitor_enabled:
         monitor.start()
@@ -68,7 +69,7 @@ async def health(request:Request):
             "v42_ready_markets":sum(a.get("research_v42",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v41_ready_markets":sum(a.get("research_v41",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v4_ready_markets":sum(a.get("research_v4",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
-            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"vision_v2":True,"vision_v2_execution":EXECUTION_POLICY,"vision_v2_candle_data":CANDLE_DATA_POLICY,"vision_v2_watch_lifecycle":WATCH_LIFECYCLE,"vision_v21":VISION21_VERSION,"ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"vision_v2":True,"vision_v2_execution":EXECUTION_POLICY,"vision_v2_candle_data":CANDLE_DATA_POLICY,"vision_v2_watch_lifecycle":WATCH_LIFECYCLE,"vision_v21":VISION21_VERSION,"vision_v21_tracking":"published_watch_live_quote_v1","ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
 
 def workspace_map(monitor, reviewer, symbol, now):
     analysis=monitor.analysis.get(symbol,{})
