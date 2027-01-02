@@ -13,6 +13,10 @@ from app.selective import VERSION as V41, candidate_closed as selective_closed
 from app.internal import VERSION as V42, EXPANDED as V42A, candidate_closed as internal_closed
 M5_MODELS=(*V4_MODELS,V41,V42,V42A)
 MODELS=(VERSION,V2,V3,*M5_MODELS)
+from app.vision_v21 import REPLAY as V21_REPLAY, BASELINE_REPLAY as V2_RULE_REPLAY
+from app.vision_replay import run_vision_replay
+VISION_REPLAYS=(V21_REPLAY,V2_RULE_REPLAY)
+MODELS=(*MODELS,*VISION_REPLAYS)
 from app.price_map import FRAMES
 from app.structure import analyse_structure
 
@@ -75,6 +79,9 @@ async def history_for(symbol,frame,start,end,connection,allow_gaps=False):
 
 def replay(symbol,history,start,end,increment,model=VERSION,management="ladder",candidate_cache=None,on_progress=None):
     if model not in MODELS or management not in MANAGEMENTS: raise ValueError("Unsupported experimental model")
+    if model in VISION_REPLAYS:
+        if management!="ladder":raise ValueError("AI rule replay supports the original equal-TP ladder.")
+        return run_vision_replay(symbol,history,start,end,increment,model,on_progress)
     v4=model in M5_MODELS
     entry_model=None if v4 else {VERSION:candidate,V2:candidate_v2,V3:candidate_v3}[model]
     frames=needed(model if model not in (V41,V42,V42A) else V4_MODELS[1]) if v4 else FRAMES
@@ -200,9 +207,9 @@ class Backtests:
             if cached and time.time()-cached[0]<3600:
                 _,start,end,history=cached
             else:
-                end=int(time.time())//900*900-offset*86400;start=end-days*86400
+                end=(int(time.time())-(60 if model in VISION_REPLAYS else 0))//900*900-offset*86400;start=end-days*86400
                 history={}
-            frames=needed(model if model not in (V41,V42,V42A) else V4_MODELS[1]) if model in M5_MODELS else FRAMES
+            frames={**FRAMES,"M5":300} if model in VISION_REPLAYS else needed(model if model not in (V41,V42,V42A) else V4_MODELS[1]) if model in M5_MODELS else FRAMES
             missing=[f for f in frames if f not in history]
             if missing:
                 con=HistoryConnection()

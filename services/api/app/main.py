@@ -15,9 +15,11 @@ from app.monitor import Monitor
 from app.ai import AIReviewer, market_context
 from app.vision import AIChartAnalyst
 from app.vision_v2 import ConfirmationTracker, EXECUTION_POLICY, CANDLE_DATA_POLICY, WATCH_LIFECYCLE
+from app.vision_v21 import Vision21Tracker, VERSION as VISION21_VERSION
+from app.vision_performance import paper_performance, TABLES as PAPER_MODELS, EXIT_POLICIES
 from app.price_map import current_map, empty_catalog
 from app.signals import visible_signal, signal_watch, VERSION
-from app.backtest import Backtests, MODELS, MANAGEMENTS
+from app.backtest import Backtests, MODELS, MANAGEMENTS, VISION_REPLAYS
 
 @asynccontextmanager
 async def lifespan(app):
@@ -28,6 +30,7 @@ async def lifespan(app):
     app.state.reviewer=reviewer
     app.state.vision=AIChartAnalyst(reviewer)
     app.state.vision2=ConfirmationTracker(app.state.vision,workspace_map)
+    app.state.vision21=Vision21Tracker(app.state.vision)
     app.state.backtests=Backtests()
     if settings.monitor_enabled:
         monitor.start()
@@ -35,6 +38,7 @@ async def lifespan(app):
     tracking=asyncio.create_task(app.state.vision.tracking_loop(monitor))
     v2_tracking=asyncio.create_task(app.state.vision2.tracking_loop(monitor))
     v2_review=asyncio.create_task(app.state.vision2.review_loop(monitor))
+    v21_tracking=asyncio.create_task(app.state.vision21.loop(monitor))
     try:
         yield
     finally:
@@ -42,7 +46,8 @@ async def lifespan(app):
         tracking.cancel()
         v2_tracking.cancel()
         v2_review.cancel()
-        await asyncio.gather(auto,tracking,v2_tracking,v2_review,return_exceptions=True)
+        v21_tracking.cancel()
+        await asyncio.gather(auto,tracking,v2_tracking,v2_review,v21_tracking,return_exceptions=True)
         await app.state.backtests.close()
         await monitor.stop()
         journal.db.close()
@@ -63,7 +68,7 @@ async def health(request:Request):
             "v42_ready_markets":sum(a.get("research_v42",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v41_ready_markets":sum(a.get("research_v41",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
             "v4_ready_markets":sum(a.get("research_v4",{}).get("watch") not in (None,"unavailable") for a in m.analysis.values()),
-            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"vision_v2":True,"vision_v2_execution":EXECUTION_POLICY,"vision_v2_candle_data":CANDLE_DATA_POLICY,"vision_v2_watch_lifecycle":WATCH_LIFECYCLE,"ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
+            "ai_auto_enabled":settings.ai_auto_enabled,"ai_daily_limit":settings.ai_daily_limit,"vision_chart_analysis":True,"vision_v2":True,"vision_v2_execution":EXECUTION_POLICY,"vision_v2_candle_data":CANDLE_DATA_POLICY,"vision_v2_watch_lifecycle":WATCH_LIFECYCLE,"vision_v21":VISION21_VERSION,"ai_requests_today":request.app.state.reviewer.count(),"chart_map_version":3,"signal_method":VERSION,"research_models":list(MODELS),"market_count":len(SYMBOLS)}
 
 def workspace_map(monitor, reviewer, symbol, now):
     analysis=monitor.analysis.get(symbol,{})
@@ -106,12 +111,13 @@ async def markets(request:Request):
         chart_map,_=workspace_map(m,reviewer,s,now)
         vision=request.app.state.vision.view(m,s,now)
         vision2=request.app.state.vision2.view(m,s,now,vision)
+        vision21=request.app.state.vision21.view(m,s,now)
         # Terminal reviews remain in history, not as current buy/sell watches.
         if vision.get("stage") not in ("watch","swept","ready","entered","unavailable"):vision=vision.get("latest_review") or vision
         rows.append({"key":s,"symbol":v,"name":MARKET_META.get(s,{}).get("name",market_label(s)),
                      "speed":MARKET_META.get(s,{}).get("speed","1s" if s.endswith("S") else "standard"),
                      "pip":MARKET_META.get(s,{}).get("pip"),"quote":quote,"status":a.get("status","loading"),
-                     "direction":a.get("direction"),"vision_watch":"unavailable" if vision.get("stale") else vision.get("stage"),"vision_side":vision.get("side"),"vision2_watch":"unavailable" if vision2.get("stale") else "refreshing" if vision2.get("watch_refreshing") else vision2.get("stage"),"vision2_side":vision2.get("side"),"vision2_policy":vision2.get("execution_policy"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
+                     "direction":a.get("direction"),"vision_watch":"unavailable" if vision.get("stale") else vision.get("stage"),"vision_side":vision.get("side"),"vision2_watch":"unavailable" if vision2.get("stale") else "refreshing" if vision2.get("watch_refreshing") else vision2.get("stage"),"vision2_side":vision2.get("side"),"vision2_policy":vision2.get("execution_policy"),"vision21_watch":"unavailable" if vision21.get("stale") else "refreshing" if vision21.get("watch_refreshing") else vision21.get("stage"),"vision21_side":vision21.get("side"),"vision21_policy":vision21.get("execution_policy"),"watch":market_watch(a,quote,chart_map,visible_signal(m.signals.latest(s),now)),
                      "research_watch":v2_market_watch(a,quote,visible_signal(m.refined_signals.latest(s),now)),
                      "advanced_watch":v2_market_watch(a,quote,visible_signal(m.advanced_signals.latest(s),now),"research_v3"),
                      "internal_watch":v2_market_watch(a,quote,visible_signal(m.internal_signals.latest(s),now),"research_v42"),
@@ -130,22 +136,54 @@ async def workspace(request:Request,symbol:str="V25",timeframe:str="M15"):
     now=int(time.time())
     vision=request.app.state.vision.view(m,symbol,now)
     vision2=request.app.state.vision2.view(m,symbol,now,vision)
+    vision21=request.app.state.vision21.view(m,symbol,now)
     return {"symbol":symbol,"timeframe":timeframe,"candles":m.candles(symbol,timeframe),"quote":m.quote(symbol),
         "analysis":analytic,"internal_signal":visible_signal(m.internal_signals.latest(symbol),int(time.time())),"internal_history":m.internal_signals.for_symbol(symbol),"selective_signal":visible_signal(m.selective_signals.latest(symbol),int(time.time())),"selective_history":m.selective_signals.for_symbol(symbol),"liquidity_signal":visible_signal(m.liquidity_signals.latest(symbol),int(time.time())),"advanced_signal":visible_signal(m.advanced_signals.latest(symbol),int(time.time())),"research_signal":visible_signal(m.refined_signals.latest(symbol),int(time.time())),"signal":visible_signal(m.signals.latest(symbol),int(time.time())),"price_map":result_map,"latest_ai":latest,"error":m.errors.get((symbol,timeframe)) if timeframe in a.get("issues",{}) or timeframe in a.get("execution_issues",{}) else None,
-        "price_increment":MARKET_META.get(symbol,{}).get("pip"),"vision":vision,"vision2":vision2,"ai_requests_today":request.app.state.reviewer.count(),"ai_daily_limit":settings.ai_daily_limit,"ai_auto_enabled":settings.ai_auto_enabled,
+        "price_increment":MARKET_META.get(symbol,{}).get("pip"),"vision":vision,"vision2":vision2,"vision21":vision21,"ai_requests_today":request.app.state.reviewer.count(),"ai_daily_limit":settings.ai_daily_limit,"ai_auto_enabled":settings.ai_auto_enabled,
         "ai_configured":bool(settings.openai_api_key and settings.analysis_access_code)}
 
 @app.get("/api/ai/history")
 async def ai_history(request:Request,symbol:str,event_key:str):
     select(symbol)
-    rows=(request.app.state.vision2.historical_candles(symbol,event_key) if event_key.startswith("vision2:") else request.app.state.vision.historical_candles(request.app.state.monitor,symbol,event_key,int(time.time())))
+    rows=(request.app.state.vision21.historical_candles(symbol,event_key) if event_key.startswith("vision21:") else request.app.state.vision2.historical_candles(symbol,event_key) if event_key.startswith("vision2:") else request.app.state.vision.historical_candles(request.app.state.monitor,symbol,event_key,int(time.time())))
     if rows is None:raise HTTPException(404,"Saved AI review not found.")
     return {"symbol":symbol,"event_key":event_key,"candles":rows}
+
+@app.get("/api/ai/setup")
+async def ai_setup(request:Request,symbol:str,event_key:str):
+    import json
+    select(symbol)
+    table="vision21_setups" if event_key.startswith("vision21:") else "vision2_setups" if event_key.startswith("vision2:") else None
+    if not table:raise HTTPException(404,"Saved paper setup not found.")
+    row=request.app.state.vision.db.execute(f"SELECT payload FROM {table} WHERE symbol=? AND event_key=?",(symbol,event_key)).fetchone()
+    if not row:raise HTTPException(404,"Saved paper setup not found.")
+    return json.loads(row[0])
+
+@app.get("/api/ai/performance")
+async def ai_performance(request:Request,model:str="vision2",symbol:str="all",days:int=0,
+                         balance:float=Query(200,gt=0,le=100000000),risk:float=Query(5,ge=0,le=100),
+                         exit_policy:str="ladder"):
+    import math
+    if model not in PAPER_MODELS or exit_policy not in EXIT_POLICIES or days not in (0,7,30,60,90,180,365):
+        raise HTTPException(400,"Unsupported paper journal selection.")
+    if not math.isfinite(balance) or not math.isfinite(risk):raise HTTPException(400,"Invalid account values.")
+    if symbol!="all":select(symbol)
+    return paper_performance(request.app.state.vision.db,model,symbol,days,balance,risk,exit_policy,int(time.time()))
+
+@app.post("/api/ai/v21/prequalify")
+async def prequalify_v21(request:Request,symbol:str="V25",x_analysis_code:str=Header(default="")):
+    select(symbol)
+    if not settings.analysis_access_code or not hmac.compare_digest(x_analysis_code.encode(),settings.analysis_access_code.encode()):
+        raise HTTPException(403,"Valid private analysis access code required.")
+    try:return await request.app.state.vision21.prequalify(request.app.state.monitor,symbol)
+    except ValueError as exc:raise HTTPException(409,str(exc)) from exc
+
 
 @app.post("/api/backtest")
 async def start_backtest(request:Request,symbol:str="V25",days:int=7,model:str=VERSION,management:str="ladder",offset:int=0,x_analysis_code:str=Header(default="")):
     select(symbol)
-    if days not in (7,30,60,90) or offset not in ((0,days,2*days) if days in (7,30) else (0,)): raise HTTPException(400,"Choose a recent 7, 30, 60 or 90-day period (older comparison windows: 7 or 30 days)")
+    if days not in ((7,30,60,90,180,365) if model in VISION_REPLAYS else (7,30,60,90)) or offset not in ((0,days,2*days) if days in (7,30) else (0,)): raise HTTPException(400,"Choose 7–90 days, or up to 365 days for the AI rule replays.")
+    if model in VISION_REPLAYS and management!="ladder":raise HTTPException(400,"AI rule replay uses the original equal-TP ladder.")
     if model not in MODELS or management not in MANAGEMENTS: raise HTTPException(400,"Unsupported research model or exit policy")
     if settings.analysis_access_code and not hmac.compare_digest(x_analysis_code.encode(),settings.analysis_access_code.encode()):
         raise HTTPException(403,"Valid private analysis access code required.")
@@ -154,7 +192,8 @@ async def start_backtest(request:Request,symbol:str="V25",days:int=7,model:str=V
 @app.get("/api/backtest")
 async def get_backtest(request:Request,symbol:str="V25",days:int=7,model:str=VERSION,management:str="ladder",offset:int=0):
     select(symbol)
-    if days not in (7,30,60,90) or offset not in ((0,days,2*days) if days in (7,30) else (0,)): raise HTTPException(400,"Choose a recent 7, 30, 60 or 90-day period (older comparison windows: 7 or 30 days)")
+    if days not in ((7,30,60,90,180,365) if model in VISION_REPLAYS else (7,30,60,90)) or offset not in ((0,days,2*days) if days in (7,30) else (0,)): raise HTTPException(400,"Choose 7–90 days, or up to 365 days for the AI rule replays.")
+    if model in VISION_REPLAYS and management!="ladder":raise HTTPException(400,"AI rule replay uses the original equal-TP ladder.")
     if model not in MODELS or management not in MANAGEMENTS: raise HTTPException(400,"Unsupported research model or exit policy")
     return request.app.state.backtests.status(symbol,days,model,management,offset)
 
